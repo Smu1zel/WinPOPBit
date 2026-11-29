@@ -11,6 +11,12 @@ They cover the real XML parser, command forwarding through both boot indexes and
 multiple OS indexes, template loader selection, media stores, quoted arguments,
 and WIM discard after a BCDEdit failure.
 
+GitHub Actions runs this suite on Windows with Python 3.10 and 3.14 for pushes
+and pull requests. CI enables the native integration test and checks that the
+runner is elevated, so the BCDEdit test is executed rather than skipped.
+The workflow can also be started manually after it is present on the default
+branch. Pull requests from forks may require a maintainer to approve the run.
+
 The optional integration test requires an elevated Windows terminal:
 
 ```powershell
