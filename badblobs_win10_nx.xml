@@ -79,7 +79,8 @@
     <!-- BCD Store Configuration -->
     <!-- Commands executed against both BIOS (boot\bcd) and UEFI (efi\microsoft\boot\bcd) stores via bcdedit -->
     <Bcd>
-        <Command>/set {bootloadersettings} nx AlwaysOff</Command>
+        <!-- BCD-Template loaders contain explicit nx OptIn, which takes precedence over inherited NX settings. -->
+        <Command>/set {default} nx AlwaysOff</Command>
         <Command>/set {bootloadersettings} nointegritychecks Yes</Command>
         <!---
         <Command>/set {default} debug on</Command>

@@ -4,7 +4,7 @@ import subprocess
 import shutil
 import re
 import urllib.request
-import shlex
+from .bcd import apply_bcd_commands
 from .utils import (
     get_app_dir,
     clear_readonly,
@@ -13,7 +13,7 @@ from .utils import (
     require_admin,
 )
 from .wim import WimMountSession
-from .database import BlobDatabase, DEFAULT_BCD_COMMANDS
+from .database import BlobDatabase
 
 
 def get_oscdimg_version(bin_path: str) -> float:
@@ -161,7 +161,6 @@ def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
         os.path.join(iso_files_dir, "boot", "bcd"),
         os.path.join(iso_files_dir, "efi", "microsoft", "boot", "bcd"),
     ]
-    commands_to_run = DEFAULT_BCD_COMMANDS if bcd_commands is None else bcd_commands
 
     for bcd in bcd_paths:
         if os.path.exists(bcd):
@@ -172,34 +171,7 @@ def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
             except Exception:
                 pass
 
-            for item in commands_to_run:
-                if isinstance(item, (list, tuple)):
-                    tokens = list(item)
-                else:
-                    tokens = [
-                        t[1:-1]
-                        if t.startswith('"') and t.endswith('"') and len(t) >= 2
-                        else t
-                        for t in shlex.split(item.strip(), posix=False)
-                    ]
-
-                if not tokens:
-                    continue
-
-                # Strip redundant bcdedit[.exe] if present
-                if tokens[0].lower() in ("bcdedit", "bcdedit.exe"):
-                    tokens.pop(0)
-
-                # Strip redundant /store <path> if present
-                if len(tokens) >= 2 and tokens[0].lower() == "/store":
-                    tokens.pop(0)
-                    tokens.pop(0)
-
-                cmd = ["bcdedit.exe", "/store", bcd] + tokens
-                print(f"  [+] bcdedit: {' '.join(tokens)}")
-                subprocess.run(
-                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
+            apply_bcd_commands(bcd, bcd_commands)
 
 
 def build_iso(
@@ -344,7 +316,7 @@ def build_iso(
 
     with WimMountSession(local_boot_wim, index=1, mount_dir=mount_dir) as session:
         session.apply_blobs(db, blobs_dir)
-        session.modify_offline_bcdtemplate()
+        session.modify_offline_bcdtemplate(db.bcd_commands if db else None)
         session.modify_offline_registry()
         session.commit()
         
@@ -354,7 +326,7 @@ def build_iso(
     
     with WimMountSession(local_boot_wim, index=2, mount_dir=mount_dir) as session:
         session.apply_blobs(db, blobs_dir)
-        session.modify_offline_bcdtemplate()
+        session.modify_offline_bcdtemplate(db.bcd_commands if db else None)
         session.modify_offline_registry()
         session.commit()
 
@@ -433,7 +405,7 @@ def build_iso(
                 local_install_wim, index=idx, mount_dir=mount_dir
             ) as session:
                 session.apply_blobs(db, blobs_dir)
-                session.modify_offline_bcdtemplate()
+                session.modify_offline_bcdtemplate(db.bcd_commands if db else None)
                 session.modify_offline_registry()
 
                 # Patch nested WinRE (Windows Recovery Environment) inside the OS image
