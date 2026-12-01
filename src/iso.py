@@ -198,7 +198,10 @@ def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
                 cmd = ["bcdedit.exe", "/store", bcd] + tokens
                 print(f"  [+] bcdedit: {' '.join(tokens)}")
                 subprocess.run(
-                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
                 )
 
 
