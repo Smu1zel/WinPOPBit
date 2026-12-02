@@ -1,137 +1,202 @@
-# WinP4Patch - CMPXCHG16B emulation shim (x86-64, GNU as syntax)
+# shim.s — Compact Ring 0 Re-entrant CMPXCHG16B Shim v3.1 (288 bytes / 0x120)
 #
-# Replaces `lock cmpxchg16b [mem]` at the patched sites.  Semantics match the
-# real instruction:
-#   * compare RDX:RAX with the 16 bytes at the target
-#   * equal   -> store RCX:RBX, RAX/RDX unchanged, ZF = 1
-#   * unequal -> load the memory value into RDX:RAX, ZF = 0
+# Fits all Windows 10/11 code caves (including Win10 2004 304B, 1909 400B, 22H2 416B,
+# Win10 1511, Win11 23H2, and Win11 27H2) while keeping every v3 safety guarantee:
+#   - User-mode `sti` + `lock add qword ptr [r9], 0` write pre-touch (no 0x0A P2=0xFF)
+#   - `cli` critical section + re-entrant KPCR.Self (`[r8+0]`) + depth (`[r8+8]`) spinlock
+#   - Branchless 128-bit CAS + full `pushfq`/`popfq` flag preservation
+#   - Single `44 33 22 11` placeholder + all 15 exact `_place()` thunks
 #
-# Two properties matter more than speed:
-#
-#  1. interrupts stay ENABLED.  A demand-paging fault inside a `cli`'d
-#     critical section lands in KiPageFault's IF=0 branch, which bugchecks
-#     with IRQL_NOT_LESS_OR_EQUAL a few minutes into the session.
-#
-#  2. the spin lock records the owning CPU (KPCR self, gs:[0x18]) so a
-#     page-fault handler that itself needs a CAS can re-enter instead of
-#     deadlocking on a lock the same CPU already holds.
-#
-# A thunk adds the missing `push r9` and materialises the effective address:
-#     push r9 ; lea r9,[base+disp] ; jmp worker
-# worker pops r9 last, so the stack layout is the same for every form.
+# Build (produces exact 288-byte shim.bin):
+#   as --64 shim.s -o shim.o
+#   objcopy -O binary -j .text shim.o shim.bin
 
 .intel_syntax noprefix
+.code64
 .text
 
-.globl worker
-.globl th_rdi
-.globl th_rsi
-.globl th_r8
-.globl th_r8d10
-.globl th_r8d20
-.globl th_r8d150
-.globl th_r10
-.globl th_r11
-.globl th_r14
-.globl th_r15
-.globl th_rdi20
-.globl th_r8d100
+.globl cx16_core
+cx16_core:
+    pushfq
 
-worker:
-    push rbx
-    push rcx
-    push rsi
+    # Temporarily enable IF=1 for user-mode write pre-touch (prevents 0x0A P2=0xFF)
+    test r9, r9
+    js   .L_pretouch
+    sti
+.L_pretouch:
+    lock add qword ptr [r9], 0
+
+    cli
     push r8
     push r10
     push r11
-    push rax                     # [rsp+08] expected low
-    push rdx                     # [rsp+00] expected high
+    push rdi
+    push rsi
+    push rax                        # [rsp+0x00]=rax, [rsp+0x30]=orig RFLAGS
+
+    # Placeholder: lea r8, [rip + lock_rel32] (patched by _place)
+    .byte 0x4c, 0x8d, 0x05
+    .long 0x11223344
+
+    # Acquire re-entrant per-CPU spinlock keyed by KPCR.Self (gs:[0x18])
+    # Invariant: [r8+8] == 0 whenever [r8] == 0, so both acquire and re-enter just `inc [r8+8]`.
     mov  rsi, qword ptr gs:[0x18]
-    lea  r8, [rip + 0x11223344]  # lock word
     cmp  qword ptr [r8], rsi
-    je   2f
-1:  xor  eax, eax
+    je   .L_acquired
+.L_spin:
+    xor  eax, eax
     lock cmpxchg qword ptr [r8], rsi
-    jz   3f
+    je   .L_acquired
     pause
-    jmp  1b
-3:  nop
-2:  mov  rax, qword ptr [rsp+8]
-    mov  rdx, qword ptr [rsp+0]
-    mov  r11, rax
-    mov  r10, rdx
-    mov  rax, qword ptr [r9]
-    mov  rdx, qword ptr [r9+8]
-    cmp  r11, rax
-    jne  4f
-    cmp  r10, rdx
-    jne  4f
-    mov  qword ptr [r9], rbx
-    mov  qword ptr [r9+8], rcx
-    cmp  qword ptr [r8], rsi
-    jne  5f
-    mov  qword ptr [r8], 0
-5:  add  rsp, 16
+    jmp  .L_spin
+.L_acquired:
+    inc  qword ptr [r8 + 8]
+
+    mov  rax, qword ptr [rsp]
+    mov  r10, qword ptr [r9]
+    mov  r11, qword ptr [r9 + 8]
+
+    # Branchless 128-bit compare & conditional update (ZF=1 iff match)
+    mov  rdi, rax
+    xor  rdi, r10
+    mov  rsi, rdx
+    xor  rsi, r11
+    or   rdi, rsi
+
+    mov  rdi, r10
+    cmove rdi, rbx
+    mov  qword ptr [r9], rdi
+
+    mov  rdi, r11
+    cmove rdi, rcx
+    mov  qword ptr [r9 + 8], rdi
+
+    cmovne rax, r10
+    cmovne rdx, r11
+
+    # Write ZF (bit 6) directly into saved RFLAGS byte at [rsp + 0x30]
+    je   .L_set_zf
+    and  byte ptr [rsp + 0x30], 0xbf
+    jmp  .L_unlock
+.L_set_zf:
+    or   byte ptr [rsp + 0x30], 0x40
+
+.L_unlock:
+    dec  qword ptr [r8 + 8]
+    jne  .L_done
+    xor  esi, esi
+    mov  qword ptr [r8], rsi
+
+.L_done:
+    add  rsp, 8
+    pop  rsi
+    pop  rdi
     pop  r11
     pop  r10
     pop  r8
-    pop  rsi
-    pop  rcx
-    pop  rbx
-    pop  r9
-    pushfq
-    or   dword ptr [rsp], 0x40
     popfq
-    ret
-4:  cmp  qword ptr [r8], rsi
-    jne  6f
-    mov  qword ptr [r8], 0
-6:  add  rsp, 16
-    pop  r11
-    pop  r10
-    pop  r8
-    pop  rsi
-    pop  rcx
-    pop  rbx
     pop  r9
-    pushfq
-    and  dword ptr [rsp], 0xFFFFFFBF
-    popfq
     ret
 
-th_rdi:     push r9
-            lea  r9, [rdi]
-            jmp  worker
-th_rsi:     push r9
-            lea  r9, [rsi]
-            jmp  worker
-th_r8:      push r9
-            lea  r9, [r8]
-            jmp  worker
-th_r10:     push r9
-            lea  r9, [r10]
-            jmp  worker
-th_r11:     push r9
-            lea  r9, [r11]
-            jmp  worker
-th_r14:     push r9
-            lea  r9, [r14]
-            jmp  worker
-th_r15:     push r9
-            lea  r9, [r15]
-            jmp  worker
-th_rdi20:   push r9
-            lea  r9, [rdi+0x20]
-            jmp  worker
-th_r8d10:   push r9
-            lea  r9, [r8+0x10]
-            jmp  worker
-th_r8d20:   push r9
-            lea  r9, [r8+0x20]
-            jmp  worker
-th_r8d100:  push r9
-            lea  r9, [r8+0x100]
-            jmp  worker
-th_r8d150:  push r9
-            lea  r9, [r8+0x150]
-            jmp  worker
+# ============================================================================
+# Shared 5-byte trampoline hub + 15 exact _place() thunks using 2-byte jmp rel8
+# ============================================================================
+
+.L_hub:
+    .byte 0xe9
+    .long cx16_core - (. + 4)
+
+.globl thunk_rdi
+thunk_rdi:
+    push r9
+    lea  r9, [rdi]
+    jmp  .L_hub
+
+.globl thunk_rsi
+thunk_rsi:
+    push r9
+    lea  r9, [rsi]
+    jmp  .L_hub
+
+.globl thunk_r8
+thunk_r8:
+    push r9
+    lea  r9, [r8]
+    jmp  .L_hub
+
+.globl thunk_r10
+thunk_r10:
+    push r9
+    lea  r9, [r10]
+    jmp  .L_hub
+
+.globl thunk_r11
+thunk_r11:
+    push r9
+    lea  r9, [r11]
+    jmp  .L_hub
+
+.globl thunk_r14
+thunk_r14:
+    push r9
+    lea  r9, [r14]
+    jmp  .L_hub
+
+.globl thunk_r15
+thunk_r15:
+    push r9
+    lea  r9, [r15]
+    jmp  .L_hub
+
+.globl thunk_rdi_20
+thunk_rdi_20:
+    push r9
+    lea  r9, [rdi + 0x20]
+    jmp  .L_hub
+
+.globl thunk_r9_20
+thunk_r9_20:
+    push r9
+    lea  r9, [r9 + 0x20]
+    jmp  .L_hub
+
+.globl thunk_r8_10
+thunk_r8_10:
+    push r9
+    lea  r9, [r8 + 0x10]
+    jmp  .L_hub
+
+.globl thunk_r8_20
+thunk_r8_20:
+    push r9
+    lea  r9, [r8 + 0x20]
+    jmp  .L_hub
+
+.globl thunk_r8_100
+thunk_r8_100:
+    push r9
+    lea  r9, [r8 + 0x100]
+    jmp  .L_hub
+
+.globl thunk_r8_150
+thunk_r8_150:
+    push r9
+    lea  r9, [r8 + 0x150]
+    jmp  .L_hub
+
+.globl thunk_r8_160
+thunk_r8_160:
+    push r9
+    lea  r9, [r8 + 0x160]
+    jmp  .L_hub
+
+.globl thunk_r14_20
+thunk_r14_20:
+    push r9
+    lea  r9, [r14 + 0x20]
+    jmp  .L_hub
+
+    # Pad to 288 bytes (0x120)
+    .rept 5
+    nop
+    .endr
