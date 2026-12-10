@@ -2,10 +2,10 @@ import os
 import subprocess
 import shutil
 import re
-import shlex
 from .utils import take_ownership_and_grant, clear_readonly, safe_replace_file
 from .patchers import PATCHER_REGISTRY
-from .database import BlobDatabase, DEFAULT_BCD_COMMANDS
+from .database import BlobDatabase
+from .bcd import apply_bcd_commands
 
 
 class WimMountSession:
@@ -96,32 +96,9 @@ class WimMountSession:
         if not os.path.exists(bcdtemplate):
             return
             
-        print("  [+] Configuring offline BCD-Template (Adding BCD flags to disable integrity checks)...")
-        
-        commands_to_run = DEFAULT_BCD_COMMANDS if bcd_commands is None else bcd_commands
-        for item in commands_to_run:
-                if isinstance(item, (list, tuple)):
-                    tokens = list(item)
-                else:
-                    tokens = [t[1:-1] if t.startswith('"') and t.endswith('"') and len(t) >= 2 else t
-                              for t in shlex.split(item.strip(), posix=False)]
+        print("  [+] Configuring offline BCD-Template from the badblobs BCD profile...")
+        apply_bcd_commands(bcdtemplate, bcd_commands, template=True)
 
-                if not tokens:
-                    continue
-
-                # Strip redundant bcdedit[.exe] if present
-                if tokens[0].lower() in ("bcdedit", "bcdedit.exe"):
-                    tokens.pop(0)
-
-                # Strip redundant /store <path> if present
-                if len(tokens) >= 2 and tokens[0].lower() == "/store":
-                    tokens.pop(0)
-                    tokens.pop(0)
-
-                cmd = ["bcdedit.exe", "/store", bcdtemplate] + tokens
-                print(f"   [+] bcdedit: {' '.join(tokens)}")
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                
     def modify_offline_registry(self):
         """
         Loads the offline SYSTEM hive (Windows\\System32\\config\\SYSTEM) into HKLM\\POP42_OfflineSystem
