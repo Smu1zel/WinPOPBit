@@ -4,7 +4,6 @@ import subprocess
 import shutil
 import re
 import urllib.request
-import shlex
 from .utils import (
     get_app_dir,
     clear_readonly,
@@ -13,7 +12,8 @@ from .utils import (
     require_admin,
 )
 from .wim import WimMountSession
-from .database import BlobDatabase, DEFAULT_BCD_COMMANDS
+from .database import BlobDatabase
+from .bcd import apply_bcd_commands
 
 
 def get_oscdimg_version(bin_path: str) -> float:
@@ -161,8 +161,6 @@ def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
         os.path.join(iso_files_dir, "boot", "bcd"),
         os.path.join(iso_files_dir, "efi", "microsoft", "boot", "bcd"),
     ]
-    commands_to_run = DEFAULT_BCD_COMMANDS if bcd_commands is None else bcd_commands
-
     for bcd in bcd_paths:
         if os.path.exists(bcd):
             print(f"[+] Patching BCD store: {bcd}")
@@ -172,37 +170,7 @@ def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
             except Exception:
                 pass
 
-            for item in commands_to_run:
-                if isinstance(item, (list, tuple)):
-                    tokens = list(item)
-                else:
-                    tokens = [
-                        t[1:-1]
-                        if t.startswith('"') and t.endswith('"') and len(t) >= 2
-                        else t
-                        for t in shlex.split(item.strip(), posix=False)
-                    ]
-
-                if not tokens:
-                    continue
-
-                # Strip redundant bcdedit[.exe] if present
-                if tokens[0].lower() in ("bcdedit", "bcdedit.exe"):
-                    tokens.pop(0)
-
-                # Strip redundant /store <path> if present
-                if len(tokens) >= 2 and tokens[0].lower() == "/store":
-                    tokens.pop(0)
-                    tokens.pop(0)
-
-                cmd = ["bcdedit.exe", "/store", bcd] + tokens
-                print(f"  [+] bcdedit: {' '.join(tokens)}")
-                subprocess.run(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=True,
-                )
+            apply_bcd_commands(bcd, bcd_commands)
 
 
 def build_iso(
@@ -226,6 +194,9 @@ def build_iso(
     6. Rebuilds dual-boot (UEFI + BIOS) bootable ISO using oscdimg.
     """
     require_admin()
+
+    # BCD profile from badblobs.xml, applied to every BCD-Template and the ISO BCD stores
+    bcd_commands = db.bcd_commands if db else None
 
     oscdimg_bin = find_oscdimg(oscdimg_path)
     if not oscdimg_bin:
@@ -332,21 +303,32 @@ def build_iso(
             sys.exit(1)
 
     # -------------------------------------------------------------------------
-    # PART 1: PATCH BOOT.WIM (Index 2 for Windows Setup Wizard)
+    # PART 1: PATCH BOOT.WIM (Index 1 for Windows PE used for install/upgrade and Index 2 for Windows Setup Wizard)
     # -------------------------------------------------------------------------
     src_boot_wim = os.path.join(iso_files_dir, "sources", "boot.wim")
     if not os.path.exists(src_boot_wim):
         raise FileNotFoundError(f"boot.wim not found in {src_boot_wim}")
 
-    print("\n" + "=" * 70)
-    print("STEP 1: Patching boot.wim (Setup Environment)")
-    print("=" * 70)
+    print("\n" + "="*70)
+    print("STEP 1: Patching boot.wim (Windows PE)")
+    print("="*70)
     clear_readonly(src_boot_wim)
     shutil.copy2(src_boot_wim, local_boot_wim)
     clear_readonly(local_boot_wim)
 
+    with WimMountSession(local_boot_wim, index=1, mount_dir=mount_dir) as session:
+        session.apply_blobs(db, blobs_dir)
+        session.modify_offline_bcdtemplate(bcd_commands)
+        session.modify_offline_registry()
+        session.commit()
+        
+    print("\n" + "="*70)
+    print("STEP 1.5: Patching boot.wim (Setup Environment)")
+    print("="*70)
+    
     with WimMountSession(local_boot_wim, index=2, mount_dir=mount_dir) as session:
         session.apply_blobs(db, blobs_dir)
+        session.modify_offline_bcdtemplate(bcd_commands)
         session.modify_offline_registry()
         session.commit()
 
@@ -425,6 +407,7 @@ def build_iso(
                 local_install_wim, index=idx, mount_dir=mount_dir
             ) as session:
                 session.apply_blobs(db, blobs_dir)
+                session.modify_offline_bcdtemplate(bcd_commands)
                 session.modify_offline_registry()
 
                 # Patch nested WinRE (Windows Recovery Environment) inside the OS image
@@ -439,6 +422,7 @@ def build_iso(
                         winre_path, index=1, mount_dir=re_mount_dir
                     ) as re_session:
                         re_session.apply_blobs(db, blobs_dir)
+                        re_session.modify_offline_bcdtemplate(bcd_commands)
                         re_session.modify_offline_registry()
                         re_session.commit()
 
@@ -458,7 +442,7 @@ def build_iso(
     print("\n" + "=" * 70)
     print("STEP 3: Modifying ISO BCD Stores")
     print("=" * 70)
-    modify_bcd_stores(iso_files_dir, db.bcd_commands if db else None)
+    modify_bcd_stores(iso_files_dir, bcd_commands)
 
     # -------------------------------------------------------------------------
     # PART 4: REBUILD BOOTABLE ISO
@@ -493,4 +477,6 @@ def build_iso(
     print("\n" + "=" * 70)
     print(f"SUCCESS: Patched ISO built successfully!")
     print(f"Output File: {os.path.abspath(output_iso)}")
-    print("=" * 70)
+    print("="*70)
+    input("Press the Enter key to continue...")
+

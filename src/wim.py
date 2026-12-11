@@ -5,6 +5,7 @@ import re
 from .utils import take_ownership_and_grant, clear_readonly, safe_replace_file
 from .patchers import PATCHER_REGISTRY
 from .database import BlobDatabase
+from .bcd import apply_bcd_commands
 
 
 class WimMountSession:
@@ -90,11 +91,17 @@ class WimMountSession:
                         f"  [-] Target '{blob.target}' does not exist in this image index. Skipping."
                     )
 
+    def modify_offline_bcdtemplate(self, bcd_commands: list = None):
+        bcdtemplate = os.path.join(self.mount_dir, "Windows", "System32", "config", "BCD-Template")
+        if not os.path.exists(bcdtemplate):
+            return
+            
+        print("  [+] Configuring offline BCD-Template from the badblobs BCD profile...")
+        apply_bcd_commands(bcdtemplate, bcd_commands, template=True)
+
     def modify_offline_registry(self):
         """
         Loads the offline SYSTEM hive (Windows\\System32\\config\\SYSTEM) into HKLM\\POP42_OfflineSystem
-        and configures SystemStartOptions with 'DISABLE_INTEGRITY_CHECKS TESTSIGNING' to allow
-        the patched kernel to run with driver signature checks disabled.
         """
         system_hive = os.path.join(
             self.mount_dir, "Windows", "System32", "config", "SYSTEM"
@@ -102,9 +109,7 @@ class WimMountSession:
         if not os.path.exists(system_hive):
             return
 
-        print(
-            "  [+] Configuring offline registry (DISABLE_INTEGRITY_CHECKS TESTSIGNING, disabling ReFS)..."
-        )
+        print("  [+] Configuring offline registry (disabling ReFS)...")
         # Ensure any leftover hive from a prior interrupted session is unloaded
         subprocess.run(
             ["reg.exe", "unload", "HKLM\\POP42_OfflineSystem"],
@@ -120,23 +125,6 @@ class WimMountSession:
         if res.returncode == 0:
             self.reg_loaded = True
             try:
-                # Set SystemStartOptions in ControlSet001\\Control
-                reg_cmd = [
-                    "reg.exe",
-                    "add",
-                    "HKLM\\POP42_OfflineSystem\\ControlSet001\\Control",
-                    "/v",
-                    "SystemStartOptions",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    "DISABLE_INTEGRITY_CHECKS TESTSIGNING",
-                    "/f",
-                ]
-                subprocess.run(
-                    reg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-
                 # Disable ReFS & ReFSv1 services (Start=4, remove BootFlags and Group) to prevent WinPE auto-load
                 for srv in ("ReFS", "ReFSv1"):
                     for cs in ("ControlSet001", "ControlSet002"):
