@@ -68,7 +68,7 @@ def require_admin():
     If running as standard user, triggers a UAC prompt to re-launch itself elevated.
     """
     if not is_admin():
-        print("[*] Administrator privileges required for DISM and registry operations.")
+        print("[*] Administrator privileges required for WIM and registry operations.")
         print("[*] Requesting UAC elevation...")
         params = " ".join([f'"{arg}"' if " " in arg else arg for arg in sys.argv])
         ret = ctypes.windll.shell32.ShellExecuteW(
@@ -133,6 +133,27 @@ def clear_readonly(path: str):
             ctypes.windll.kernel32.SetFileAttributesW(path, 0x80)
         except Exception:
             pass
+
+
+def force_remove_tree(path: str):
+    """
+    Deletes a directory tree that may contain files extracted with protected
+    (TrustedInstaller-owned) security descriptors.
+    """
+    if not os.path.exists(path):
+        return
+    subprocess.run(
+        ["takeown", "/f", path, "/r", "/a", "/d", "y"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        ["icacls", path, "/grant", "*S-1-5-32-544:F", "/t", "/c", "/q"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    clear_readonly(path)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def safe_replace_file(src: str, dst: str):

@@ -2,18 +2,32 @@ import os
 import subprocess
 import shutil
 import re
-from .utils import take_ownership_and_grant, clear_readonly, safe_replace_file
+from .utils import (
+    take_ownership_and_grant,
+    clear_readonly,
+    safe_replace_file,
+    force_remove_tree,
+)
 from .patchers import PATCHER_REGISTRY
 from .database import BlobDatabase
 from .bcd import apply_bcd_commands
+from .wimlib import run_wimlib
+
+
+def _wim_rel(path: str) -> str:
+    """Normalizes an image-relative path to backslash form without a leading separator."""
+    return path.replace("/", "\\").strip("\\")
 
 
 class WimMountSession:
     """
-    Robust context manager for DISM WIM operations.
-    Guarantees that mounted images and offline registry hives are safely cleaned up
-    (unmounted with /Discard or /Commit and registry unhooked), even upon exceptions,
-    keyboard interrupts (Ctrl+C), or fatal errors.
+    Robust context manager for wimlib WIM operations.
+
+    wimlib cannot mount images on Windows, so instead of a full mount the files the
+    patch pipeline needs are extracted on demand into a staging directory (mount_dir),
+    modified there, and written back with 'wimlib-imagex update' on commit().
+    Guarantees that the staging directory and offline registry hives are safely
+    cleaned up, even upon exceptions, keyboard interrupts (Ctrl+C), or fatal errors.
     """
 
     def __init__(self, wim_path: str, index: int, mount_dir: str):
@@ -23,36 +37,71 @@ class WimMountSession:
         self.mounted = False
         self.committed = False
         self.reg_loaded = False
+        self._requested = set()
 
     def __enter__(self):
+        force_remove_tree(self.mount_dir)
         os.makedirs(self.mount_dir, exist_ok=True)
         print(
-            f"[*] Mounting {os.path.basename(self.wim_path)} (Index {self.index}) -> {self.mount_dir}..."
+            f"[*] Opening {os.path.basename(self.wim_path)} (Index {self.index}) -> staging {self.mount_dir}..."
         )
-        cmd = [
-            "dism.exe",
-            "/Mount-Image",
-            f"/ImageFile:{self.wim_path}",
-            f"/Index:{self.index}",
-            f"/MountDir:{self.mount_dir}",
-        ]
-        res = subprocess.run(cmd)
+        res = run_wimlib(
+            ["info", self.wim_path, self.index],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         if res.returncode != 0:
             raise RuntimeError(
-                f"Failed to mount WIM: {self.wim_path} (Index {self.index})"
+                f"Failed to open WIM: {self.wim_path} (Index {self.index})"
             )
         self.mounted = True
         return self
 
+    def stage(self, *paths: str) -> bool:
+        """
+        Extracts the given image-relative paths (wildcards allowed) into the staging
+        directory, preserving directory structure. Already-staged paths are skipped so
+        earlier modifications are never overwritten. Returns True if every non-wildcard
+        path now exists in the staging directory.
+        """
+        wanted = [_wim_rel(p) for p in paths]
+        todo = [p for p in wanted if p.lower() not in self._requested]
+        if todo:
+            res = run_wimlib(
+                ["extract", self.wim_path, self.index]
+                + ["\\" + p for p in todo]
+                + [
+                    f"--dest-dir={self.mount_dir}",
+                    "--preserve-dir-structure",
+                    "--nullglob",
+                ],
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"wimlib-imagex extract failed for {self.wim_path} (Index {self.index}): "
+                    f"{(res.stderr or res.stdout).strip()}"
+                )
+            self._requested.update(p.lower() for p in todo)
+        return all(
+            os.path.exists(os.path.join(self.mount_dir, p))
+            for p in wanted
+            if "*" not in p and "?" not in p
+        )
+
     def apply_blobs(self, db: BlobDatabase, blobs_dir: str):
-        """Applies all enabled blobs to the mounted WIM filesystem using options from badblobs.xml."""
+        """Applies all enabled blobs to the staged WIM files using options from badblobs.xml."""
+        enabled = [b for b in db.blobs.values() if b.enabled]
+        if enabled:
+            self.stage(*[b.target for b in enabled])
+
         for b_id, blob in db.blobs.items():
             if not blob.enabled:
                 continue
 
-            target_full_path = os.path.join(
-                self.mount_dir, blob.target.replace("/", "\\")
-            )
+            target_full_path = os.path.join(self.mount_dir, _wim_rel(blob.target))
 
             if blob.action == "patch":
                 if blob.patcher in PATCHER_REGISTRY:
@@ -93,6 +142,10 @@ class WimMountSession:
 
     def modify_offline_bcdtemplate(self, bcd_commands: list = None):
         bcdtemplate = os.path.join(self.mount_dir, "Windows", "System32", "config", "BCD-Template")
+        self.stage(
+            "Windows\\System32\\config\\BCD-Template",
+            "Windows\\System32\\config\\BCD-Template.LOG*",
+        )
         if not os.path.exists(bcdtemplate):
             return
             
@@ -105,6 +158,10 @@ class WimMountSession:
         """
         system_hive = os.path.join(
             self.mount_dir, "Windows", "System32", "config", "SYSTEM"
+        )
+        self.stage(
+            "Windows\\System32\\config\\SYSTEM",
+            "Windows\\System32\\config\\SYSTEM.LOG*",
         )
         if not os.path.exists(system_hive):
             return
@@ -167,22 +224,30 @@ class WimMountSession:
                 self.reg_loaded = False
 
     def commit(self):
-        """Commits modified changes back to the WIM image and dismounts."""
+        """Writes every staged file back into the WIM image and removes the staging directory."""
         if self.mounted and not self.committed:
             print(
-                f"[*] Committing and dismounting {os.path.basename(self.wim_path)} (Index {self.index})..."
+                f"[*] Committing changes to {os.path.basename(self.wim_path)} (Index {self.index})..."
             )
-            cmd = [
-                "dism.exe",
-                "/Unmount-Image",
-                f"/MountDir:{self.mount_dir}",
-                "/Commit",
-            ]
-            res = subprocess.run(cmd)
-            if res.returncode != 0:
-                raise RuntimeError("Failed to commit and unmount WIM image.")
+            commands = []
+            for root, _dirs, files in os.walk(self.mount_dir):
+                for f in files:
+                    src = os.path.join(root, f)
+                    rel = os.path.relpath(src, self.mount_dir)
+                    commands.append(f'add "{src}" "\\{rel}"')
+
+            if commands:
+                res = run_wimlib(
+                    ["update", self.wim_path, self.index],
+                    input="\n".join(commands) + "\n",
+                    text=True,
+                    encoding="utf-8",
+                )
+                if res.returncode != 0:
+                    raise RuntimeError("Failed to commit changes to WIM image.")
             self.committed = True
             self.mounted = False
+            force_remove_tree(self.mount_dir)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         # Guarantee offline registry hive is unloaded
@@ -199,14 +264,5 @@ class WimMountSession:
             print(
                 f"[!] Exception or abort detected. Discarding changes for {self.mount_dir}..."
             )
-            subprocess.run(
-                [
-                    "dism.exe",
-                    "/Unmount-Image",
-                    f"/MountDir:{self.mount_dir}",
-                    "/Discard",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            force_remove_tree(self.mount_dir)
             self.mounted = False

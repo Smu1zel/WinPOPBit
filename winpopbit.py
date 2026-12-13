@@ -140,7 +140,7 @@ COMMON USAGE EXAMPLES:
     # Mode 2: BUILD (Full ISO pipeline)
     build_parser = subparsers.add_parser(
         "build",
-        help="Build an end-to-end bootable patched Windows 11 ISO (DISM + Blobs + Registry + BCD + oscdimg)",
+        help="Build an end-to-end bootable patched Windows 11 ISO (wimlib + Blobs + Registry + BCD + oscdimg)",
         description="Automates the full ISO build pipeline using configurations from badblobs.xml: mounts/extracts ISO media, patches boot.wim, patches install.wim/install.esd, injects replacement blobs, configures offline registry and BCD stores, and masters a dual-boot (UEFI + BIOS) ISO.",
     )
     build_parser.add_argument(
@@ -205,6 +205,12 @@ COMMON USAGE EXAMPLES:
         default=None,
         metavar="PATH",
         help="Explicit path to oscdimg.exe. If omitted or outdated (< v2.55), automatically searches ADK/MiniTool/PATH or auto-downloads official Microsoft ADK v2.56 (~74 KB)",
+    )
+    build_parser.add_argument(
+        "--wimlib-path",
+        default=None,
+        metavar="PATH",
+        help="Explicit path to wimlib-imagex.exe (or its folder). If omitted, searches ./tools/wimlib and PATH or auto-downloads the official build from wimlib.net (~750 KB)",
     )
 
     # Interactive prompt fallback when run with no arguments or double-clicked
@@ -356,6 +362,7 @@ COMMON USAGE EXAMPLES:
             boot_only=boot_only,
             clean=args.clean,
             oscdimg_path=args.oscdimg_path,
+            wimlib_path=args.wimlib_path,
         )
 
 

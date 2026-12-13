@@ -10,8 +10,10 @@ from .utils import (
     safe_replace_file,
     take_ownership_and_grant,
     require_admin,
+    force_remove_tree,
 )
 from .wim import WimMountSession
+from .wimlib import find_wimlib, run_wimlib, get_image_indexes
 from .database import BlobDatabase
 from .bcd import apply_bcd_commands
 
@@ -183,6 +185,7 @@ def build_iso(
     boot_only: bool = False,
     clean: bool = False,
     oscdimg_path: str = None,
+    wimlib_path: str = None,
 ):
     """
     Orchestrates the complete automated ISO build pipeline:
@@ -207,6 +210,15 @@ def build_iso(
 
     print(f"[+] Using oscdimg: {oscdimg_bin}")
 
+    wimlib_bin = find_wimlib(wimlib_path)
+    if not wimlib_bin:
+        print(
+            "[-] Error: 'wimlib-imagex.exe' not found and could not be downloaded. Specify --wimlib-path."
+        )
+        sys.exit(1)
+
+    print(f"[+] Using wimlib: {wimlib_bin}")
+
     iso_files_dir = os.path.join(work_dir, "iso_files")
     mount_dir = os.path.join(work_dir, "mount")
     re_mount_dir = os.path.join(work_dir, "mountRE")
@@ -214,20 +226,15 @@ def build_iso(
     local_install_wim = os.path.join(work_dir, "install.wim")
 
     os.makedirs(work_dir, exist_ok=True)
-    os.makedirs(mount_dir, exist_ok=True)
-    os.makedirs(re_mount_dir, exist_ok=True)
 
-    # Clean up any lingering mountpoints and registry handles from previous runs
-    subprocess.run(
-        ["dism.exe", "/Cleanup-Mountpoints"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Clean up any lingering staging folders and registry handles from previous runs
     subprocess.run(
         ["reg.exe", "unload", "HKLM\\POP42_OfflineSystem"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    force_remove_tree(mount_dir)
+    force_remove_tree(re_mount_dir)
 
     if clean and os.path.exists(iso_files_dir):
         print(
@@ -332,6 +339,8 @@ def build_iso(
         session.modify_offline_registry()
         session.commit()
 
+    # Rebuild to drop the superseded file data left behind by in-place updates
+    run_wimlib(["optimize", local_boot_wim], check=True)
     safe_replace_file(local_boot_wim, src_boot_wim)
     print("[+] boot.wim patched successfully.")
 
@@ -356,16 +365,8 @@ def build_iso(
 
         clear_readonly(install_img)
 
-        # Query all image indexes using DISM
-        info_res = subprocess.run(
-            ["dism.exe", "/English", "/Get-ImageInfo", f"/ImageFile:{install_img}"],
-            capture_output=True,
-            text=True,
-        )
-        found_indexes = [
-            int(m.group(1))
-            for m in re.finditer(r"(?i)Index\s*:\s*(\d+)", info_res.stdout)
-        ]
+        # Query all image indexes using wimlib
+        found_indexes = get_image_indexes(install_img)
 
         if not found_indexes:
             raise RuntimeError(f"No indexes found in {install_img}")
@@ -382,15 +383,13 @@ def build_iso(
                 os.remove(local_install_wim)
             for idx in target_indexes:
                 print(f"  [+] Exporting Index {idx}...")
-                subprocess.run(
+                run_wimlib(
                     [
-                        "dism.exe",
-                        "/English",
-                        "/Export-Image",
-                        f"/SourceImageFile:{install_img}",
-                        f"/SourceIndex:{idx}",
-                        f"/DestinationImageFile:{local_install_wim}",
-                        "/Compress:max",
+                        "export",
+                        install_img,
+                        idx,
+                        local_install_wim,
+                        "--compress=LZX",
                     ],
                     check=True,
                 )
@@ -414,7 +413,7 @@ def build_iso(
                 winre_path = os.path.join(
                     mount_dir, "Windows", "System32", "Recovery", "winre.wim"
                 )
-                if os.path.exists(winre_path):
+                if session.stage("Windows\\System32\\Recovery\\winre.wim"):
                     take_ownership_and_grant(winre_path)
                     clear_readonly(winre_path)
                     print(f"  [*] Patching nested Recovery Image (winre.wim)...")
@@ -425,8 +424,13 @@ def build_iso(
                         re_session.modify_offline_bcdtemplate(bcd_commands)
                         re_session.modify_offline_registry()
                         re_session.commit()
+                    run_wimlib(["optimize", winre_path], check=True)
 
                 session.commit()
+
+        # Rebuild to drop the superseded file data left behind by in-place updates
+        print("[*] Optimizing install.wim...")
+        run_wimlib(["optimize", local_install_wim], check=True)
 
         # Replace the original install image in the ISO folder
         if is_esd:
@@ -471,8 +475,8 @@ def build_iso(
     subprocess.run(oscdimg_args, check=True)
 
     # Clean up temporary folders
-    shutil.rmtree(mount_dir, ignore_errors=True)
-    shutil.rmtree(re_mount_dir, ignore_errors=True)
+    force_remove_tree(mount_dir)
+    force_remove_tree(re_mount_dir)
 
     print("\n" + "=" * 70)
     print(f"SUCCESS: Patched ISO built successfully!")

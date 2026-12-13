@@ -24,6 +24,7 @@ While this sounds virtually impossible on the surface, the amount of WRMSRs and 
   pip install pefile
   ```
 - Windows ADK (Deployment Tools) for `oscdimg.exe`. It will be automatically downloaded if missing.
+- [wimlib](https://wimlib.net) (`wimlib-imagex.exe`) for WIM image editing. It will be automatically downloaded to `tools\wimlib` if missing.
 - _(If patching Windows 11 and lack SSE4.1)_ A copy of `WindowsCodecs.dll` (64-bit) and `msxml6.dll` (both 64-bit and 32-bit) extracted from Windows 11 23H2 placed into the `blobs/` directory (see *"Why do I need DLLs?"* below). The 32-bit WOW64 variant of msxml6.dll must be renamed to "msxml6_wow64.dll".
 
 ## Usage
