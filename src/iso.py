@@ -14,6 +14,7 @@ from .utils import (
 )
 from .wim import WimMountSession
 from .wimlib import find_wimlib, run_wimlib, get_image_indexes
+from .sevenzip import find_7zip, extract_iso
 from .database import BlobDatabase
 from .bcd import apply_bcd_commands
 
@@ -186,11 +187,12 @@ def build_iso(
     clean: bool = False,
     oscdimg_path: str = None,
     wimlib_path: str = None,
+    sevenzip_path: str = None,
 ):
     """
     Orchestrates the complete automated ISO build pipeline:
     1. Elevates process privileges if needed.
-    2. Mounts or extracts the source Windows 11 ISO.
+    2. Extracts the source Windows 11 ISO with 7-Zip (or copies an extracted folder).
     3. Patches boot.wim (Index 2: Setup environment) with badblobs and offline registry tweaks.
     4. Patches install.wim / install.esd (Main OS + nested winre.wim recovery environment).
     5. Modifies ISO BCD stores for legacy F8 menu and testsigning.
@@ -218,6 +220,15 @@ def build_iso(
         sys.exit(1)
 
     print(f"[+] Using wimlib: {wimlib_bin}")
+
+    sevenzip_bin = find_7zip(sevenzip_path)
+    if not sevenzip_bin:
+        print(
+            "[-] Error: '7z.exe' not found and could not be downloaded. Install 7-Zip or specify --7z-path."
+        )
+        sys.exit(1)
+
+    print(f"[+] Using 7-Zip: {sevenzip_bin}")
 
     iso_files_dir = os.path.join(work_dir, "iso_files")
     mount_dir = os.path.join(work_dir, "mount")
@@ -252,48 +263,16 @@ def build_iso(
     if has_install:
         print(f"[*] Reusing existing workspace ISO files in: {iso_files_dir}")
     else:
-        if input_iso.endswith(".iso") and os.path.exists(input_iso):
-            print(f"[*] Mounting source ISO: {input_iso}...")
-            ps_cmd = f"(Mount-DiskImage -ImagePath '{os.path.abspath(input_iso)}' -PassThru | Get-Volume).DriveLetter"
-            res = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps_cmd],
-                capture_output=True,
-                text=True,
-            )
-            drive_letter = res.stdout.strip()
-            if not drive_letter or len(drive_letter) != 1:
-                print(f"[-] Error: Failed to mount source ISO: {input_iso}")
+        if input_iso.lower().endswith(".iso") and os.path.isfile(input_iso):
+            print(f"[*] Extracting source ISO with 7-Zip: {input_iso}...")
+            try:
+                extract_iso(input_iso, iso_files_dir)
+            except Exception as e:
+                print(f"[-] Error: Failed to extract source ISO: {input_iso} ({e})")
                 sys.exit(1)
 
-            source_drive = f"{drive_letter}:\\"
-            print(
-                f"[+] ISO mounted at drive {source_drive}. Copying files with Robocopy..."
-            )
-            os.makedirs(iso_files_dir, exist_ok=True)
-            # Multi-threaded copy of ISO filesystem
-            subprocess.run(
-                [
-                    "robocopy",
-                    source_drive,
-                    iso_files_dir,
-                    "/E",
-                    "/MT:8",
-                    "/R:1",
-                    "/W:1",
-                ],
-                stdout=subprocess.DEVNULL,
-            )
-
-            # Dismount source ISO image
-            subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-Command",
-                    f"Dismount-DiskImage -ImagePath '{os.path.abspath(input_iso)}'",
-                ],
-                stdout=subprocess.DEVNULL,
-            )
+            # 7-Zip's ISO9660 handler exposes El Torito boot images as a virtual [BOOT] folder
+            shutil.rmtree(os.path.join(iso_files_dir, "[BOOT]"), ignore_errors=True)
 
             # Clear read-only attributes inherited from ISO filesystem
             clear_readonly(iso_files_dir)
@@ -474,9 +453,24 @@ def build_iso(
     print(f"[*] Running oscdimg to generate: {output_iso}...")
     subprocess.run(oscdimg_args, check=True)
 
-    # Clean up temporary folders
-    force_remove_tree(mount_dir)
-    force_remove_tree(re_mount_dir)
+    # Build succeeded: remove the extracted ISO files, staging folders and working WIMs,
+    # then the workspace folder itself. Only items this build creates are deleted, so a
+    # custom --work-dir that holds other files (or the output ISO) is left in place.
+    print(f"[*] Cleaning up build workspace: {work_dir}...")
+    for path in (iso_files_dir, mount_dir, re_mount_dir):
+        force_remove_tree(path)
+    for path in (local_boot_wim, local_install_wim):
+        if os.path.exists(path):
+            clear_readonly(path)
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+    try:
+        os.rmdir(work_dir)  # only succeeds if nothing else is left inside
+    except OSError:
+        if os.path.exists(work_dir):
+            print(f"[*] Left {work_dir} in place because it still contains other files.")
 
     print("\n" + "=" * 70)
     print(f"SUCCESS: Patched ISO built successfully!")

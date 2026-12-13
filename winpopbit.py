@@ -162,7 +162,7 @@ COMMON USAGE EXAMPLES:
         "--work-dir",
         default=None,
         metavar="DIR",
-        help="Temporary directory for ISO file staging, WIM mounting, and registry hives. [Default: './build_workspace']",
+        help="Temporary directory for ISO file staging, WIM mounting, and registry hives. Deleted automatically after a successful build; kept after a failure so the next run can reuse the extracted ISO. [Default: './build_workspace']",
     )
     build_parser.add_argument(
         "-c",
@@ -211,6 +211,13 @@ COMMON USAGE EXAMPLES:
         default=None,
         metavar="PATH",
         help="Explicit path to wimlib-imagex.exe (or its folder). If omitted, searches ./tools/wimlib and PATH or auto-downloads the official build from wimlib.net (~750 KB)",
+    )
+    build_parser.add_argument(
+        "--7z-path",
+        dest="sevenzip_path",
+        default=None,
+        metavar="PATH",
+        help="Explicit path to 7z.exe (or its folder) used to extract the source ISO. If omitted, searches ./tools/7zip, Program Files and PATH or auto-downloads the official release from 7-zip.org (~2 MB)",
     )
 
     # Interactive prompt fallback when run with no arguments or double-clicked
@@ -363,6 +370,7 @@ COMMON USAGE EXAMPLES:
             clean=args.clean,
             oscdimg_path=args.oscdimg_path,
             wimlib_path=args.wimlib_path,
+            sevenzip_path=args.sevenzip_path,
         )
 
 
