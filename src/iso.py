@@ -476,5 +476,12 @@ def build_iso(
     print(f"SUCCESS: Patched ISO built successfully!")
     print(f"Output File: {os.path.abspath(output_iso)}")
     print("="*70)
-    input("Press the Enter key to continue...")
+    print("Press any key to exit...", end="", flush=True)
+    try:
+        import msvcrt
+
+        msvcrt.getch()
+    except Exception:
+        input()  # no console attached (e.g. redirected input): fall back to Enter
+    print()
 
