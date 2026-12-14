@@ -350,28 +350,33 @@ def build_iso(
         if not found_indexes:
             raise RuntimeError(f"No indexes found in {install_img}")
 
+        if selected_index is not None and selected_index not in found_indexes:
+            raise ValueError(
+                f"Requested OS index {selected_index} not found in {install_img}. "
+                f"Available indexes: {found_indexes}"
+            )
+
         target_indexes = [selected_index] if selected_index else found_indexes
         print(f"[+] Target OS Indexes to patch: {target_indexes}")
 
-        if is_esd:
-            print(
-                "[*] Detected read-only install.esd. Converting selected indexes to local install.wim..."
-            )
+        if is_esd or (selected_index is not None and len(found_indexes) > 1):
+            if is_esd:
+                print(
+                    "[*] Detected read-only install.esd. Converting selected indexes to local install.wim..."
+                )
+            else:
+                print(
+                    f"[*] Exporting only Index {selected_index} to local install.wim (removing other indexes)..."
+                )
             if os.path.exists(local_install_wim):
                 clear_readonly(local_install_wim)
                 os.remove(local_install_wim)
             for idx in target_indexes:
                 print(f"  [+] Exporting Index {idx}...")
-                run_wimlib(
-                    [
-                        "export",
-                        install_img,
-                        idx,
-                        local_install_wim,
-                        "--compress=LZX",
-                    ],
-                    check=True,
-                )
+                export_cmd = ["export", install_img, idx, local_install_wim]
+                if is_esd:
+                    export_cmd.append("--compress=LZX")
+                run_wimlib(export_cmd, check=True)
             wim_indexes = list(range(1, len(target_indexes) + 1))
         else:
             shutil.copy2(install_img, local_install_wim)
@@ -379,8 +384,13 @@ def build_iso(
             wim_indexes = target_indexes
 
         # Mount and patch each selected OS index
-        for idx in wim_indexes:
-            print(f"\n[*] Mounting and patching install.wim Index {idx}...")
+        for idx, orig_idx in zip(wim_indexes, target_indexes):
+            if idx != orig_idx:
+                print(
+                    f"\n[*] Mounting and patching install.wim Index {idx} (exported from source Index {orig_idx})..."
+                )
+            else:
+                print(f"\n[*] Mounting and patching install.wim Index {idx}...")
             with WimMountSession(
                 local_install_wim, index=idx, mount_dir=mount_dir
             ) as session:

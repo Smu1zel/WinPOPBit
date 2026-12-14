@@ -69,9 +69,18 @@
         </Options>
     </Blob>
 
+    <Blob id="winload_boot_exe" action="patch" patcher="winload" enabled="true">
+        <Target>Windows/System32/boot/winload.exe</Target>
+        <Description>Windows Boot Loader Legacy BIOS Boot (Bypasses CI check and preserves testsigning without F8)</Description>
+        <Options>
+            <Option name="patch_ci_filter" value="true" />
+            <Option name="patch_boot_options" value="true" />
+        </Options>
+    </Blob>
+
     <Blob id="winload_exe" action="patch" patcher="winload" enabled="true">
         <Target>Windows/System32/winload.exe</Target>
-        <Description>Windows Boot Loader Legacy BIOS (Bypasses CI check and preserves testsigning without F8)</Description>
+        <Description>Windows Boot Loader Legacy BIOS System32 (Bypasses CI check and preserves testsigning without F8)</Description>
         <Options>
             <Option name="patch_ci_filter" value="true" />
             <Option name="patch_boot_options" value="true" />

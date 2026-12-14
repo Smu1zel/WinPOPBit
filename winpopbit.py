@@ -183,7 +183,7 @@ COMMON USAGE EXAMPLES:
         "--index",
         default=None,
         metavar="INDEX",
-        help="Specific Windows edition index in install.wim to patch (e.g. '6' for Windows 11 Pro, 'all' for every edition, or 'none' to skip install.wim entirely). Mutually exclusive with --boot-only. [Default: 'all']",
+        help="Specific Windows edition index in install.wim to keep and patch (e.g. '6' for Windows 11 Pro; exports only the chosen index and removes all others), 'all' for every edition, or 'none' to skip install.wim entirely. Mutually exclusive with --boot-only. [Default: 'all']",
     )
     index_group.add_argument(
         "--boot-only",

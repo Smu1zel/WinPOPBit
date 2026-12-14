@@ -97,6 +97,8 @@ class WimMountSession:
         if enabled:
             self.stage(*[b.target for b in enabled])
 
+        patched_inodes = set()
+
         for b_id, blob in db.blobs.items():
             if not blob.enabled:
                 continue
@@ -106,12 +108,21 @@ class WimMountSession:
             if blob.action == "patch":
                 if blob.patcher in PATCHER_REGISTRY:
                     if os.path.exists(target_full_path):
+                        st = os.stat(target_full_path)
+                        inode_key = (st.st_dev, st.st_ino, blob.patcher) if st.st_ino else None
+                        if inode_key and inode_key in patched_inodes:
+                            print(
+                                f"  [*] Target '{blob.target}' is hardlinked to an already-patched file for '{blob.patcher}'. Skipping duplicate patch."
+                            )
+                            continue
                         print(
                             f"  [+] Executing patch handler '{blob.patcher}' on '{b_id}' at {blob.target}..."
                         )
                         take_ownership_and_grant(target_full_path)
                         handler = PATCHER_REGISTRY[blob.patcher]
                         handler(target_full_path, target_full_path, **blob.options)
+                        if inode_key:
+                            patched_inodes.add(inode_key)
                     else:
                         print(
                             f"  [-] Target '{blob.target}' not found in this image index. Skipping."

@@ -29,61 +29,109 @@ def patch_winload_bytes(
 
     # 1. Patch ImgpFilterValidationFailure
     if patch_ci_filter:
-        # Signature matching the function prologue of ImgpFilterValidationFailure:
-        # 48 8B C4 48 89 58 08 48 89 68 10 48 89 70 18 48 89 78 20 41 56 48 83 EC 40
-        filter_sig = bytes.fromhex("488BC44889580848896810488970184889782041564883EC40")
-        filter_idx = data.find(filter_sig)
-        if filter_idx != -1:
+        # Match ImgpFilterValidationFailure specifically:
+        # x64 prologue (mov rax, rsp; mov [rax+...], reg ...) followed by
+        # cmp edx, 0xC0000428 (STATUS_INVALID_IMAGE_HASH) and
+        # cmp edx, 0xC0000605 (STATUS_IMAGE_CERT_EXPIRED).
+        # Note: matching only the generic MSVC prologue hits 10-20 unrelated
+        # functions in winload.exe / winload.efi.
+        filter_pattern = re.compile(
+            rb"\x48\x8B\xC4(?:\x48\x89[\x40-\x78].){2,5}.{4,28}?\x81\xFA\x28\x04\x00\xC0.{2,10}?\x81\xFA\x05\x06\x00\xC0",
+            re.DOTALL,
+        )
+        already_patched_pattern = re.compile(
+            rb"\x31\xC0\xC3(?:\x48\x89[\x40-\x78].){2,5}.{4,28}?\x81\xFA\x28\x04\x00\xC0.{2,10}?\x81\xFA\x05\x06\x00\xC0",
+            re.DOTALL,
+        )
+
+        matches = list(filter_pattern.finditer(data))
+        if len(matches) == 1:
+            filter_idx = matches[0].start()
             data[filter_idx : filter_idx + 3] = bytes.fromhex("31C0C3")
             report["ci_filter_patched"] = True
             print(
                 f"[+] Patched ImgpFilterValidationFailure at offset 0x{filter_idx:X} (31 C0 C3 -> force STATUS_SUCCESS)."
             )
+        elif len(matches) > 1:
+            offsets = ", ".join(f"0x{m.start():X}" for m in matches)
+            print(
+                f"[-] Warning: Multiple ImgpFilterValidationFailure candidates found ({offsets}); skipping to avoid corrupting binary."
+            )
+        elif already_patched_pattern.search(data):
+            report["ci_filter_already_patched"] = True
+            print(
+                "[*] Notice: ImgpFilterValidationFailure is already patched (31 C0 C3)."
+            )
         else:
-            if (
-                data.find(bytes.fromhex("31C0C348895808")) != -1
-                or data.find(bytes.fromhex("31C0C348896810")) != -1
-            ):
-                report["ci_filter_already_patched"] = True
-                print(
-                    "[*] Notice: ImgpFilterValidationFailure is already patched (31 C0 C3)."
-                )
-            else:
-                print(
-                    "[-] Warning: ImgpFilterValidationFailure signature not found in winload binary."
-                )
+            print(
+                "[-] Warning: ImgpFilterValidationFailure signature not found in winload binary."
+            )
 
     # 2. Patch BlRemoveBootOption calls
     if patch_boot_options:
-        # 2a. Option 0x16000048 (nointegritychecks)
+        # Locate the back-to-back OslMain stripping calls for:
+        # - 0x16000048 (nointegritychecks): mov edx, 0x16000048 (BA 48 00 00 16)
+        # - 0x260000E1 (testsigning):       mov edx, 0x260000E1 (BA E1 00 00 26)
         sig_opt1 = bytes.fromhex("BA48000016")
-        idx1 = data.find(sig_opt1)
+        sig_opt2 = bytes.fromhex("BAE1000026")
+
+        idx1 = -1
+        idx2 = -1
+        search_pos = 0
+        while True:
+            cand1 = data.find(sig_opt1, search_pos)
+            if cand1 == -1:
+                break
+            cand2 = data.find(sig_opt2, cand1, min(cand1 + 64, len(data)))
+            if cand2 != -1:
+                idx1, idx2 = cand1, cand2
+                break
+            search_pos = cand1 + 1
+
+        if idx1 == -1:
+            idx1 = data.find(sig_opt1)
+        if idx2 == -1:
+            idx2 = data.find(sig_opt2)
+
+        # 2a. Option 0x16000048 (nointegritychecks)
         if idx1 != -1:
-            for i in range(idx1, min(idx1 + 20, len(data))):
-                if data[i] == 0xE8:
-                    data[i : i + 5] = b"\x90" * 5
-                    report["nointegritychecks_patched"] = True
-                    print(
-                        f"[+] NOPed out BlRemoveBootOption(nointegritychecks) call at offset 0x{i:X}."
-                    )
-                    break
+            end1 = min(idx1 + 20, idx2 if idx2 > idx1 else len(data), len(data))
+            if b"\x90" * 5 in data[idx1 + 5 : end1]:
+                report["nointegritychecks_patched"] = True
+                print(
+                    "[*] Notice: BlRemoveBootOption(nointegritychecks) call is already NOPed."
+                )
+            else:
+                for i in range(idx1 + 5, end1):
+                    if data[i] == 0xE8:
+                        data[i : i + 5] = b"\x90" * 5
+                        report["nointegritychecks_patched"] = True
+                        print(
+                            f"[+] NOPed out BlRemoveBootOption(nointegritychecks) call at offset 0x{i:X}."
+                        )
+                        break
         else:
             print(
                 "[-] Notice: nointegritychecks (0x16000048) removal signature not found."
             )
 
         # 2b. Option 0x260000E1 (testsigning)
-        sig_opt2 = bytes.fromhex("BAE1000026")
-        idx2 = data.find(sig_opt2)
         if idx2 != -1:
-            for i in range(idx2, min(idx2 + 20, len(data))):
-                if data[i] == 0xE8:
-                    data[i : i + 5] = b"\x90" * 5
-                    report["testsigning_patched"] = True
-                    print(
-                        f"[+] NOPed out BlRemoveBootOption(testsigning) call at offset 0x{i:X}."
-                    )
-                    break
+            end2 = min(idx2 + 20, len(data))
+            if b"\x90" * 5 in data[idx2 + 5 : end2]:
+                report["testsigning_patched"] = True
+                print(
+                    "[*] Notice: BlRemoveBootOption(testsigning) call is already NOPed."
+                )
+            else:
+                for i in range(idx2 + 5, end2):
+                    if data[i] == 0xE8:
+                        data[i : i + 5] = b"\x90" * 5
+                        report["testsigning_patched"] = True
+                        print(
+                            f"[+] NOPed out BlRemoveBootOption(testsigning) call at offset 0x{i:X}."
+                        )
+                        break
         else:
             print("[-] Notice: testsigning (0x260000E1) removal signature not found.")
 
