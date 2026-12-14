@@ -24,5 +24,6 @@ from . import kernel_sse42
 from . import kernel_nx
 from . import winload
 from . import winload_nx
+from . import winload_pae
 from . import hal_nx
 from . import provtool
