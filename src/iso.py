@@ -176,6 +176,92 @@ def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
             apply_bcd_commands(bcd, bcd_commands)
 
 
+def _format_bytes(num_bytes: int) -> str:
+    """Formats a byte count into a human-readable GB/MB string."""
+    gb = num_bytes / (1024 ** 3)
+    if gb >= 1.0:
+        return f"{gb:.2f} GB"
+    mb = num_bytes / (1024 ** 2)
+    return f"{mb:.2f} MB"
+
+
+def _get_input_size(input_path: str) -> int:
+    """Returns the total size in bytes of an input ISO file or extracted directory."""
+    if os.path.isfile(input_path):
+        return os.path.getsize(input_path)
+    if os.path.isdir(input_path):
+        total = 0
+        for root, _dirs, files in os.walk(input_path):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+        return total
+    return 0
+
+
+def _nearest_existing_dir(path: str) -> str:
+    """Walks up from path until an existing directory is found (for shutil.disk_usage)."""
+    cur = os.path.abspath(path)
+    while not os.path.exists(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return cur
+
+
+def check_free_disk_space(input_iso: str, work_dir: str, output_iso: str):
+    """
+    Ensures the target workspace drive has at least 3x the input ISO size free
+    (and, if output_iso is on a different drive, that drive has at least 1x free).
+    Exits with an error message if free space is insufficient.
+    """
+    input_size = _get_input_size(input_iso)
+    if input_size <= 0:
+        return
+
+    required_work = input_size * 3
+    work_check_dir = _nearest_existing_dir(work_dir)
+    work_drive = os.path.splitdrive(work_check_dir)[0].upper() or work_check_dir
+    work_free = shutil.disk_usage(work_check_dir).free
+
+    if work_free < required_work:
+        print(
+            f"[-] Error: Insufficient free disk space on {work_drive} for workspace '{work_dir}'!"
+        )
+        print(
+            f"    Available: {_format_bytes(work_free)} | Required: {_format_bytes(required_work)} "
+            f"(3x input ISO size: {_format_bytes(input_size)})"
+        )
+        sys.exit(1)
+
+    print(
+        f"[+] Disk space check ({work_drive}): {_format_bytes(work_free)} free "
+        f"(required: {_format_bytes(required_work)}, 3x input size)."
+    )
+
+    out_check_dir = _nearest_existing_dir(os.path.dirname(os.path.abspath(output_iso)))
+    out_drive = os.path.splitdrive(out_check_dir)[0].upper() or out_check_dir
+    if out_drive != work_drive:
+        required_out = input_size
+        out_free = shutil.disk_usage(out_check_dir).free
+        if out_free < required_out:
+            print(
+                f"[-] Error: Insufficient free disk space on {out_drive} for output ISO '{output_iso}'!"
+            )
+            print(
+                f"    Available: {_format_bytes(out_free)} | Required: {_format_bytes(required_out)} "
+                f"(1x input ISO size: {_format_bytes(input_size)})"
+            )
+            sys.exit(1)
+        print(
+            f"[+] Output drive disk space check ({out_drive}): {_format_bytes(out_free)} free "
+            f"(required: {_format_bytes(required_out)})."
+        )
+
+
 def build_iso(
     input_iso: str,
     output_iso: str,
@@ -254,6 +340,9 @@ def build_iso(
         )
         clear_readonly(iso_files_dir)
         shutil.rmtree(iso_files_dir, ignore_errors=True)
+
+    # Verify sufficient free disk space (at least 3x the input ISO size) before extraction
+    check_free_disk_space(input_iso, work_dir, output_iso)
 
     # Extract or copy source ISO media
     sources_dir = os.path.join(iso_files_dir, "sources")
