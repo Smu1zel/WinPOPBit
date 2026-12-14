@@ -1,4 +1,5 @@
 import os
+from typing import Dict
 import xml.etree.ElementTree as ET
 from .patchers import PATCHER_REGISTRY
 
@@ -41,7 +42,7 @@ class BlobDatabase:
     def __init__(self, xml_path: str, blobs_dir: str):
         self.xml_path = xml_path
         self.blobs_dir = blobs_dir
-        self.blobs: dict[str, BlobItem] = {}
+        self.blobs: Dict[str, BlobItem] = {}
         self.bcd_commands: list = []
         self.load()
 
@@ -83,10 +84,10 @@ class BlobDatabase:
                 for opt in opts_elem.findall("Option"):
                     opt_name = opt.get("name")
                     opt_val = opt.get("value")
-                    if opt_name:
+                    if opt_name and opt_val is not None:
                         options[opt_name] = (
                             opt_val.lower() == "true"
-                            if opt_val in ("true", "false")
+                            if opt_val.lower() in ("true", "false")
                             else opt_val
                         )
 

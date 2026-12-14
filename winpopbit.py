@@ -27,15 +27,14 @@ How it works:
 import os
 import sys
 import argparse
-import shutil
 
-from src.utils import is_windows8_or_newer, require_admin, get_app_dir
+from src.utils import is_windows7_or_newer, get_app_dir
 from src.patchers import PATCHER_REGISTRY
 from src.database import BlobDatabase
 from src.iso import build_iso
 
-if not is_windows8_or_newer():
-    print("Error: Windows 8 or newer is required.")
+if not is_windows7_or_newer():
+    print("Error: Windows 7 or newer is required.")
     sys.exit(1)
 
 
@@ -140,7 +139,7 @@ COMMON USAGE EXAMPLES:
     # Mode 2: BUILD (Full ISO pipeline)
     build_parser = subparsers.add_parser(
         "build",
-        help="Build an end-to-end bootable patched Windows 11 ISO (DISM + Blobs + Registry + BCD + oscdimg)",
+        help="Build an end-to-end bootable patched Windows 11 ISO (wimlib + Blobs + Registry + BCD + oscdimg)",
         description="Automates the full ISO build pipeline using configurations from badblobs.xml: mounts/extracts ISO media, patches boot.wim, patches install.wim/install.esd, injects replacement blobs, configures offline registry and BCD stores, and masters a dual-boot (UEFI + BIOS) ISO.",
     )
     build_parser.add_argument(
@@ -162,7 +161,7 @@ COMMON USAGE EXAMPLES:
         "--work-dir",
         default=None,
         metavar="DIR",
-        help="Temporary directory for ISO file staging, WIM mounting, and registry hives. [Default: './build_workspace']",
+        help="Temporary directory for ISO file staging, WIM mounting, and registry hives. Deleted automatically after a successful build; kept after a failure so the next run can reuse the extracted ISO. [Default: './build_workspace']",
     )
     build_parser.add_argument(
         "-c",
@@ -183,7 +182,7 @@ COMMON USAGE EXAMPLES:
         "--index",
         default=None,
         metavar="INDEX",
-        help="Specific Windows edition index in install.wim to patch (e.g. '6' for Windows 11 Pro, 'all' for every edition, or 'none' to skip install.wim entirely). Mutually exclusive with --boot-only. [Default: 'all']",
+        help="Specific Windows edition index in install.wim to keep and patch (e.g. '6' for Windows 11 Pro; exports only the chosen index and removes all others), 'all' for every edition, or 'none' to skip install.wim entirely. Mutually exclusive with --boot-only. [Default: 'all']",
     )
     index_group.add_argument(
         "--boot-only",
@@ -205,6 +204,24 @@ COMMON USAGE EXAMPLES:
         default=None,
         metavar="PATH",
         help="Explicit path to oscdimg.exe. If omitted or outdated (< v2.55), automatically searches ADK/MiniTool/PATH or auto-downloads official Microsoft ADK v2.56 (~74 KB)",
+    )
+    build_parser.add_argument(
+        "--wimlib-path",
+        default=None,
+        metavar="PATH",
+        help="Explicit path to wimlib-imagex.exe (or its folder). If omitted, searches ./tools/wimlib and PATH or auto-downloads the official build from wimlib.net (~750 KB)",
+    )
+    build_parser.add_argument(
+        "--7z-path",
+        dest="sevenzip_path",
+        default=None,
+        metavar="PATH",
+        help="Explicit path to 7z.exe (or its folder) used to extract the source ISO. If omitted, searches ./tools/7zip, Program Files and PATH or auto-downloads the official release from 7-zip.org (~2 MB)",
+    )
+    build_parser.add_argument(
+        "--no-pause",
+        action="store_true",
+        help="Exit immediately after a successful build without waiting for a keypress",
     )
 
     # Interactive prompt fallback when run with no arguments or double-clicked
@@ -356,6 +373,9 @@ COMMON USAGE EXAMPLES:
             boot_only=boot_only,
             clean=args.clean,
             oscdimg_path=args.oscdimg_path,
+            wimlib_path=args.wimlib_path,
+            sevenzip_path=args.sevenzip_path,
+            no_pause=args.no_pause,
         )
 
 

@@ -1,5 +1,5 @@
 import os
-import re
+import struct
 from . import register_patcher
 from .pe import fix_pe_checksum
 
@@ -79,6 +79,8 @@ def patch_provtool_file(input_path: str, output_path: str = None, **kwargs) -> b
         f.write(modified_data)
 
     print(f"[+] Written patched binary to: {output_path}")
-    if fix_pe_checksum(output_path):
-        print("[+] Recalculated and updated PE Checksum successfully.")
+    if not fix_pe_checksum(output_path):
+        print("[-] Error: Failed to recalculate PE Checksum.")
+        return False
+    print("[+] Recalculated and updated PE Checksum successfully.")
     return True

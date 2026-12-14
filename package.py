@@ -4,7 +4,7 @@
 WinPOPBit Packaging Script
 ================================================================================
 Compiles winpopbit.py into a standalone onefile Windows executable using Python 3.8
-(to make Windows 8 work) and Nuitka, then bundles it into a release zip archive
+(to support Windows 7 and 8) and Nuitka, then bundles it into a release zip archive
 containing:
   - winpopbit.exe
   - badblobs.xml

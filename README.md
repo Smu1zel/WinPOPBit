@@ -18,12 +18,14 @@ Due to this, getting Windows 10 to work required manually patching every call si
 While this sounds virtually impossible on the surface, the amount of WRMSRs and bit 63 writes become much more centralized once you realize that **only** ring 0 on x86 systems can utilize it, meaning the entirety of userspace (smss, ntdll, everything users run) will just work once all the low-level code is patched. Indeed, once Windows 10 booted—everything just worked.
 
 ## Prerequisites
-- Windows 8 or newer
+- Windows 7 or newer
 - If running from source, Python 3.7+ with `pefile`:
   ```bash
   pip install pefile
   ```
 - Windows ADK (Deployment Tools) for `oscdimg.exe`. It will be automatically downloaded if missing.
+- [wimlib](https://wimlib.net) (`wimlib-imagex.exe`) for WIM image editing. It will be automatically downloaded to `tools\wimlib` if missing.
+- [7-Zip](https://www.7-zip.org) (`7z.exe`) for extracting the source ISO. An installed copy is used if present; otherwise it will be automatically downloaded to `tools\7zip`.
 - _(If patching Windows 11 and lack SSE4.1)_ A copy of `WindowsCodecs.dll` (64-bit) and `msxml6.dll` (both 64-bit and 32-bit) extracted from Windows 11 23H2 placed into the `blobs/` directory (see *"Why do I need DLLs?"* below). The 32-bit WOW64 variant of msxml6.dll must be renamed to "msxml6_wow64.dll".
 
 ## Usage

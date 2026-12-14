@@ -1,6 +1,6 @@
 import os
 import re
-import struct
+import pefile
 from . import register_patcher
 from .pe import fix_pe_checksum
 
@@ -71,17 +71,9 @@ def patch_kernel_nx_bytes(
                 f"[+] Cleared bit 63 from {cleared_entries} entries in MmProtectToPteMask at offset 0x{p_table:X}."
             )
         else:
-            sig_table_patched = bytes.fromhex(
-                "0000000000000000000000000000000000000000000000000000000000000000"
+            print(
+                "[-] Warning: Unpatched MmProtectToPteMask signature not found in kernel binary (already patched or unsupported build)."
             )
-            if data.find(sig_table_patched) != -1:
-                print(
-                    "[*] Notice: MmProtectToPteMask entries already have bit 63 cleared."
-                )
-            else:
-                print(
-                    "[-] Warning: MmProtectToPteMask signature not found in kernel binary."
-                )
 
         # 3. Suppress forced XD bit writes in shadow PTE routines (MiWritePteShadow, MiInitializeSharedUserData):
         # Pattern: 83 C8 00 74 28 81 CA 00 00 00 80 -> NOP 6 bytes of 'or edx, 0x80000000'
@@ -265,6 +257,8 @@ def patch_kernel_nx_file(
         f.write(modified_data)
 
     print(f"[+] Written patched binary to: {output_path}")
-    if fix_pe_checksum(output_path):
-        print("[+] Recalculated and updated PE Checksum successfully.")
+    if not fix_pe_checksum(output_path):
+        print("[-] Error: Failed to recalculate PE Checksum.")
+        return False
+    print("[+] Recalculated and updated PE Checksum successfully.")
     return True
