@@ -46,7 +46,7 @@ def get_7z_version(bin_path: str) -> str:
 
 def _download(url: str, dest: str):
     req = urllib.request.Request(url, headers={"User-Agent": "WinPOPBit"})
-    with urllib.request.urlopen(req) as resp, open(dest, "wb") as f:
+    with urllib.request.urlopen(req, timeout=30) as resp, open(dest, "wb") as f:
         f.write(resp.read())
 
 

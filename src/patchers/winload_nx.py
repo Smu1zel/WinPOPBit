@@ -115,7 +115,12 @@ def patch_winload_nx_bytes(
             print(
                 f"[+] Patched ImgpFilterValidationFailure at offset 0x{filter_idx:X} (31 C0 C2 04 00 -> force STATUS_SUCCESS)."
             )
-        elif data.find(bytes.fromhex("31C0C20400")) != -1:
+        elif (
+            data.find(
+                bytes.fromhex("31C0C20400515153568BF2894DFC5733FF8BDE81FE280400C0")
+            )
+            != -1
+        ):
             report["ci_filter_already_patched"] = True
             print("[*] Notice: ImgpFilterValidationFailure is already patched.")
         else:
@@ -197,6 +202,8 @@ def patch_winload_nx_file(
         f.write(modified_data)
 
     print(f"[+] Written patched binary to: {output_path}")
-    if fix_pe_checksum(output_path):
-        print("[+] Recalculated and updated PE Checksum successfully.")
+    if not fix_pe_checksum(output_path):
+        print("[-] Error: Failed to recalculate PE Checksum.")
+        return False
+    print("[+] Recalculated and updated PE Checksum successfully.")
     return True

@@ -18,7 +18,7 @@ Due to this, getting Windows 10 to work required manually patching every call si
 While this sounds virtually impossible on the surface, the amount of WRMSRs and bit 63 writes become much more centralized once you realize that **only** ring 0 on x86 systems can utilize it, meaning the entirety of userspace (smss, ntdll, everything users run) will just work once all the low-level code is patched. Indeed, once Windows 10 booted—everything just worked.
 
 ## Prerequisites
-- Windows 8 or newer
+- Windows 7 or newer
 - If running from source, Python 3.7+ with `pefile`:
   ```bash
   pip install pefile

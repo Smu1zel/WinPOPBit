@@ -60,7 +60,7 @@ def download_wimlib(target_dir: str) -> str:
 
     req = urllib.request.Request(url, headers={"User-Agent": "WinPOPBit"})
     try:
-        with urllib.request.urlopen(req) as resp, open(temp_zip, "wb") as f:
+        with urllib.request.urlopen(req, timeout=30) as resp, open(temp_zip, "wb") as f:
             f.write(resp.read())
         print("[+] Download complete. Extracting wimlib-imagex.exe...")
 

@@ -170,6 +170,8 @@ def patch_winload_file(
         f.write(modified_data)
 
     print(f"[+] Written patched binary to: {output_path}")
-    if fix_pe_checksum(output_path):
-        print("[+] Recalculated and updated PE Checksum successfully.")
+    if not fix_pe_checksum(output_path):
+        print("[-] Error: Failed to recalculate PE Checksum.")
+        return False
+    print("[+] Recalculated and updated PE Checksum successfully.")
     return True

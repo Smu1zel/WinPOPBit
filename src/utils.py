@@ -3,7 +3,13 @@ import sys
 import subprocess
 import shutil
 import ctypes
-from ctypes import wintypes
+
+
+def is_windows7_or_newer():
+    if sys.platform == "win32":
+        ver = sys.getwindowsversion()
+        return (ver.major, ver.minor) >= (6, 1)
+    return False
 
 
 def is_windows8_or_newer():
@@ -13,8 +19,8 @@ def is_windows8_or_newer():
     return False
 
 
-if not is_windows8_or_newer():
-    print("Error: Windows 8 or newer is required.")
+if not is_windows7_or_newer():
+    print("Error: Windows 7 or newer is required.")
     sys.exit(1)
 
 
@@ -70,9 +76,11 @@ def require_admin():
     if not is_admin():
         print("[*] Administrator privileges required for WIM and registry operations.")
         print("[*] Requesting UAC elevation...")
-        params = " ".join([f'"{arg}"' if " " in arg else arg for arg in sys.argv])
+        is_compiled = getattr(sys, "frozen", False) or "__compiled__" in globals()
+        elev_argv = sys.argv[1:] if is_compiled else sys.argv
+        params = subprocess.list2cmdline(elev_argv)
         ret = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, params, None, 1
+            None, "runas", sys.executable, params, os.getcwd(), 1
         )
         if ret > 32:
             # Successfully launched elevated child process; terminate standard instance

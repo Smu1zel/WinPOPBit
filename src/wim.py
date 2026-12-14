@@ -1,11 +1,9 @@
 import os
 import subprocess
 import shutil
-import re
 from .utils import (
     take_ownership_and_grant,
     clear_readonly,
-    safe_replace_file,
     force_remove_tree,
 )
 from .patchers import PATCHER_REGISTRY
@@ -120,7 +118,12 @@ class WimMountSession:
                         )
                         take_ownership_and_grant(target_full_path)
                         handler = PATCHER_REGISTRY[blob.patcher]
-                        handler(target_full_path, target_full_path, **blob.options)
+                        if not handler(
+                            target_full_path, target_full_path, **blob.options
+                        ):
+                            raise RuntimeError(
+                                f"Patch handler '{blob.patcher}' failed on '{b_id}' ({blob.target})."
+                            )
                         if inode_key:
                             patched_inodes.add(inode_key)
                     else:
@@ -187,9 +190,17 @@ class WimMountSession:
 
         res = subprocess.run(
             ["reg.exe", "load", "HKLM\\POP42_OfflineSystem", system_hive],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
         )
+        if res.returncode != 0:
+            err_msg = ((res.stderr or "") + (res.stdout or "")).strip()
+            print(
+                f"  [-] Warning: Failed to load offline SYSTEM hive (exit {res.returncode}): {err_msg}"
+            )
+            return
+
         if res.returncode == 0:
             self.reg_loaded = True
             try:

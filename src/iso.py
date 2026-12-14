@@ -62,7 +62,7 @@ def download_adk_oscdimg(target_dir: str) -> str:
 
     req = urllib.request.Request(cab_url, headers={"User-Agent": "Burn"})
     try:
-        with urllib.request.urlopen(req) as resp, open(temp_cab, "wb") as f:
+        with urllib.request.urlopen(req, timeout=30) as resp, open(temp_cab, "wb") as f:
             f.write(resp.read())
         print("[+] Download complete. Extracting oscdimg.exe using expand.exe...")
 
@@ -188,6 +188,7 @@ def build_iso(
     oscdimg_path: str = None,
     wimlib_path: str = None,
     sevenzip_path: str = None,
+    no_pause: bool = False,
 ):
     """
     Orchestrates the complete automated ISO build pipeline:
@@ -279,10 +280,14 @@ def build_iso(
         elif os.path.isdir(input_iso):
             print(f"[*] Copying ISO directory structure from: {input_iso}...")
             os.makedirs(iso_files_dir, exist_ok=True)
-            subprocess.run(
+            res = subprocess.run(
                 ["robocopy", input_iso, iso_files_dir, "/E", "/MT:8", "/R:1", "/W:1"],
                 stdout=subprocess.DEVNULL,
             )
+            if res.returncode >= 8:
+                raise RuntimeError(
+                    f"robocopy failed copying '{input_iso}' to '{iso_files_dir}' (exit code {res.returncode})."
+                )
             clear_readonly(iso_files_dir)
         else:
             print(f"[-] Error: Invalid input ISO path: {input_iso}")
@@ -295,28 +300,26 @@ def build_iso(
     if not os.path.exists(src_boot_wim):
         raise FileNotFoundError(f"boot.wim not found in {src_boot_wim}")
 
-    print("\n" + "="*70)
-    print("STEP 1: Patching boot.wim (Windows PE)")
-    print("="*70)
+    print("\n" + "=" * 70)
+    print("STEP 1: Patching boot.wim (Windows PE / Setup Environment)")
+    print("=" * 70)
     clear_readonly(src_boot_wim)
     shutil.copy2(src_boot_wim, local_boot_wim)
     clear_readonly(local_boot_wim)
 
-    with WimMountSession(local_boot_wim, index=1, mount_dir=mount_dir) as session:
-        session.apply_blobs(db, blobs_dir)
-        session.modify_offline_bcdtemplate(bcd_commands)
-        session.modify_offline_registry()
-        session.commit()
-        
-    print("\n" + "="*70)
-    print("STEP 1.5: Patching boot.wim (Setup Environment)")
-    print("="*70)
-    
-    with WimMountSession(local_boot_wim, index=2, mount_dir=mount_dir) as session:
-        session.apply_blobs(db, blobs_dir)
-        session.modify_offline_bcdtemplate(bcd_commands)
-        session.modify_offline_registry()
-        session.commit()
+    boot_indexes = get_image_indexes(local_boot_wim)
+    if not boot_indexes:
+        raise RuntimeError(f"No indexes found in {local_boot_wim}")
+
+    for boot_idx in boot_indexes:
+        print(f"\n[*] Patching boot.wim Index {boot_idx}...")
+        with WimMountSession(
+            local_boot_wim, index=boot_idx, mount_dir=mount_dir
+        ) as session:
+            session.apply_blobs(db, blobs_dir)
+            session.modify_offline_bcdtemplate(bcd_commands)
+            session.modify_offline_registry()
+            session.commit()
 
     # Rebuild to drop the superseded file data left behind by in-place updates
     run_wimlib(["optimize", local_boot_wim], check=True)
@@ -356,7 +359,9 @@ def build_iso(
                 f"Available indexes: {found_indexes}"
             )
 
-        target_indexes = [selected_index] if selected_index else found_indexes
+        target_indexes = (
+            [selected_index] if selected_index is not None else found_indexes
+        )
         print(f"[+] Target OS Indexes to patch: {target_indexes}")
 
         if is_esd or (selected_index is not None and len(found_indexes) > 1):
@@ -441,13 +446,31 @@ def build_iso(
     # PART 4: REBUILD BOOTABLE ISO
     # -------------------------------------------------------------------------
     print("\n" + "=" * 70)
-    print("STEP 4: Rebuilding Dual-Boot (UEFI + BIOS) ISO")
+    print("STEP 4: Rebuilding Bootable ISO")
     print("=" * 70)
     etfsboot = os.path.join(iso_files_dir, "boot", "etfsboot.com")
     efisys = os.path.join(iso_files_dir, "efi", "microsoft", "boot", "efisys.bin")
 
-    # oscdimg arguments for El Torito multi-boot specification:
-    # -bootdata:2#p0 (BIOS boot via etfsboot.com) #pEF (UEFI boot via efisys.bin)
+    has_bios = os.path.exists(etfsboot)
+    has_uefi = os.path.exists(efisys)
+    if has_bios and has_uefi:
+        # El Torito multi-boot: BIOS (p0) + UEFI (pEF)
+        bootdata = f"-bootdata:2#p0,e,b{etfsboot}#pEF,e,b{efisys}"
+    elif has_bios:
+        print("[*] efisys.bin not found; building BIOS-only bootable ISO.")
+        bootdata = f"-bootdata:1#p0,e,b{etfsboot}"
+    elif has_uefi:
+        print("[*] etfsboot.com not found; building UEFI-only bootable ISO.")
+        bootdata = f"-bootdata:1#pEF,e,b{efisys}"
+    else:
+        raise FileNotFoundError(
+            f"Neither BIOS ({etfsboot}) nor UEFI ({efisys}) boot image found in extracted media."
+        )
+
+    out_parent = os.path.dirname(os.path.abspath(output_iso))
+    if out_parent:
+        os.makedirs(out_parent, exist_ok=True)
+
     # -u2 -udfver102 (UDF 1.02 filesystem standard for Windows installation media)
     oscdimg_args = [
         oscdimg_bin,
@@ -455,7 +478,7 @@ def build_iso(
         "-o",
         "-u2",
         "-udfver102",
-        f"-bootdata:2#p0,e,b{etfsboot}#pEF,e,b{efisys}",
+        bootdata,
         iso_files_dir,
         output_iso,
     ]
@@ -483,15 +506,16 @@ def build_iso(
             print(f"[*] Left {work_dir} in place because it still contains other files.")
 
     print("\n" + "=" * 70)
-    print(f"SUCCESS: Patched ISO built successfully!")
+    print("SUCCESS: Patched ISO built successfully!")
     print(f"Output File: {os.path.abspath(output_iso)}")
-    print("="*70)
-    print("Press any key to exit...", end="", flush=True)
-    try:
-        import msvcrt
+    print("=" * 70)
+    if not no_pause:
+        print("Press any key to exit...", end="", flush=True)
+        try:
+            import msvcrt
 
-        msvcrt.getch()
-    except Exception:
-        input()  # no console attached (e.g. redirected input): fall back to Enter
-    print()
+            msvcrt.getch()
+        except Exception:
+            input()  # no console attached (e.g. redirected input): fall back to Enter
+        print()
 

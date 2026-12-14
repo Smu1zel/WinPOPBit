@@ -1,6 +1,5 @@
 import os
 import re
-import struct
 import pefile
 from . import register_patcher
 from .pe import fix_pe_checksum
@@ -151,7 +150,7 @@ def patch_kernel_bytes(
         # 65 48 8B 04 25 20 00 00 00 (mov rax, gs:[20h])
         # 80 78 40 15                (cmp byte ptr [rax+40h], 15h)
         apic_sig = bytes.fromhex("65488B04252000000080784015")
-        already_patched_sig = bytes.fromhex("B0014883C4305DC3")
+        already_patched_sig = bytes.fromhex("B0014883C4305DC39090909090")
 
         idx = data.find(apic_sig)
         if idx != -1:
@@ -200,17 +199,19 @@ def patch_kernel_bytes(
                     ):
                         kbc_rva = exp.address
                         break
-            if not kbc_rva:
-                kbc_rva = 0x4F6880  # Standard RVA fallback
-
-            kbc_offset = pe.get_offset_from_rva(kbc_rva)
+            if kbc_rva is not None:
+                kbc_offset = pe.get_offset_from_rva(kbc_rva)
+                # Write JMP $ (EB FE) at the start of KeBugCheckEx
+                data[kbc_offset : kbc_offset + 2] = b"\xeb\xfe"
+                report["debug_loop_patched"] = True
+                print(
+                    f"[+] Patched KeBugCheckEx at offset 0x{kbc_offset:X} (RVA 0x{kbc_rva:X}) to EB FE infinite loop."
+                )
+            else:
+                print(
+                    "[-] Warning: KeBugCheckEx export not found in kernel; skipping debug loop patch."
+                )
             pe.close()
-            # Write JMP $ (EB FE) at the start of KeBugCheckEx
-            data[kbc_offset : kbc_offset + 2] = b"\xeb\xfe"
-            report["debug_loop_patched"] = True
-            print(
-                f"[+] Patched KeBugCheckEx at offset 0x{kbc_offset:X} (RVA 0x{kbc_rva:X}) to EB FE infinite loop."
-            )
         except Exception as e:
             print(f"[-] Warning: Failed to patch KeBugCheckEx debug loop: {e}")
 
@@ -258,6 +259,8 @@ def patch_kernel_file(
         f.write(modified_data)
 
     print(f"[+] Written patched binary to: {output_path}")
-    if fix_pe_checksum(output_path):
-        print("[+] Recalculated and updated PE Checksum successfully.")
+    if not fix_pe_checksum(output_path):
+        print("[-] Error: Failed to recalculate PE Checksum.")
+        return False
+    print("[+] Recalculated and updated PE Checksum successfully.")
     return True

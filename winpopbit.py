@@ -27,15 +27,14 @@ How it works:
 import os
 import sys
 import argparse
-import shutil
 
-from src.utils import is_windows8_or_newer, require_admin, get_app_dir
+from src.utils import is_windows7_or_newer, get_app_dir
 from src.patchers import PATCHER_REGISTRY
 from src.database import BlobDatabase
 from src.iso import build_iso
 
-if not is_windows8_or_newer():
-    print("Error: Windows 8 or newer is required.")
+if not is_windows7_or_newer():
+    print("Error: Windows 7 or newer is required.")
     sys.exit(1)
 
 
@@ -219,6 +218,11 @@ COMMON USAGE EXAMPLES:
         metavar="PATH",
         help="Explicit path to 7z.exe (or its folder) used to extract the source ISO. If omitted, searches ./tools/7zip, Program Files and PATH or auto-downloads the official release from 7-zip.org (~2 MB)",
     )
+    build_parser.add_argument(
+        "--no-pause",
+        action="store_true",
+        help="Exit immediately after a successful build without waiting for a keypress",
+    )
 
     # Interactive prompt fallback when run with no arguments or double-clicked
     custom_args = None
@@ -371,6 +375,7 @@ COMMON USAGE EXAMPLES:
             oscdimg_path=args.oscdimg_path,
             wimlib_path=args.wimlib_path,
             sevenzip_path=args.sevenzip_path,
+            no_pause=args.no_pause,
         )
 
 

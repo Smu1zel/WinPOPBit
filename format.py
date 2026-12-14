@@ -10,12 +10,13 @@ Runs ``ruff format`` over:
 import subprocess
 import sys
 from pathlib import Path
+from typing import List
 
 ROOT = Path(__file__).resolve().parent
 
 
-def collect_targets() -> list[str]:
-    targets: list[str] = []
+def collect_targets() -> List[str]:
+    targets: List[str] = []
 
     # Top-level Python files in the repository root.
     for path in sorted(ROOT.glob("*.py")):
