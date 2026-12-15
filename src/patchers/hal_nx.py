@@ -44,7 +44,7 @@ def patch_hal_nx_bytes(
     }
 
     if patch_pte:
-        # Patch 1: HalpRemapVirtualAddress64 (lea eax, [eax*8 - 0x40000000]; or esi, 0x80000000)
+        # Patch 1: HalpRemapVirtualAddress64 (1809+: lea eax, [eax*8 - 0x40000000]; or esi, 0x80000000)
         sig1 = bytes.fromhex("8D04C5000000C081CE00000080")
         p1 = data.find(sig1)
         if p1 != -1:
@@ -59,10 +59,64 @@ def patch_hal_nx_bytes(
             )
         else:
             print(
-                "[-] Warning: HalpRemapVirtualAddress64 signature not found in hal.dll."
+                "[*] Notice: HalpRemapVirtualAddress64 unconditional XD signature not present in this HAL build."
             )
 
-        # Patch 2: HalpMap (cmp dword ptr [ebp+0xC], 0x20; je +6; or esi, 0x80000000)
+        # Patch 1b: 1809 HalpRemapVirtualAddress64 secondary site:
+        #   and edx, 0x3f; or ecx, 0x1b; or edx, 0x80000000; lea eax, [eax*8 - 0x40000000]
+        sig1b = bytes.fromhex("83E23F83C91B81CA000000808D04C5000000C0")
+        sig1b_done = bytes.fromhex("83E23F83C91B9090909090908D04C5000000C0")
+        p1b = data.find(sig1b)
+        if p1b != -1:
+            data[p1b + 6 : p1b + 12] = b"\x90" * 6
+            report["remap_xd_patched"] = True
+            print(
+                f"[+] NOPed out secondary HalpRemapVirtualAddress64 PTE XD bit 63 write at offset 0x{p1b + 6:X}."
+            )
+        elif data.find(sig1b_done) != -1:
+            print(
+                "[*] Notice: Secondary HalpRemapVirtualAddress64 PTE XD bit 63 write is already NOPed."
+            )
+
+        # Patch 1c: 1507-1803 HalpRemapVirtualAddress64 (mov reg, 0x80000000 -> mov reg, 0):
+        #   - 1709-1803: 33 C9 0F AC C7 0C C1 EB 09 BA 00 00 00 80
+        #   - 1703:      8B EC 51 51 53 56 57 8B D9 BE 00 00 00 80 6A 03 5A 83 CA 18
+        #   - 1507-1607: 51 8B 45 0C 53 56 57 8B F9 BB 00 00 00 80 8B 4D 10 8B F7 0F AC C8 0C 6A 03
+        legacy_remap_variants = [
+            (
+                bytes.fromhex("33C90FACC70CC1EB09BA00000080"),
+                bytes.fromhex("33C90FACC70CC1EB09BA00000000"),
+                13,
+            ),
+            (
+                bytes.fromhex("8BEC51515356578BD9BE000000806A035A83CA18"),
+                bytes.fromhex("8BEC51515356578BD9BE000000006A035A83CA18"),
+                13,
+            ),
+            (
+                bytes.fromhex("518B450C5356578BF9BB000000808B4D108BF70FACC80C6A03"),
+                bytes.fromhex("518B450C5356578BF9BB000000008B4D108BF70FACC80C6A03"),
+                13,
+            ),
+        ]
+        if not report["remap_xd_patched"]:
+            for orig_s, done_s, byte_rel in legacy_remap_variants:
+                idx = data.find(orig_s)
+                if idx != -1:
+                    data[idx + byte_rel] = 0x00
+                    report["remap_xd_patched"] = True
+                    print(
+                        f"[+] Cleared legacy HalpRemapVirtualAddress64 PTE XD bit 63 immediate at offset 0x{idx + byte_rel:X} (0x80000000 -> 0)."
+                    )
+                    break
+                if data.find(done_s) != -1:
+                    report["remap_xd_patched"] = True
+                    print(
+                        "[*] Notice: Legacy HalpRemapVirtualAddress64 PTE XD bit 63 immediate is already cleared."
+                    )
+                    break
+
+        # Patch 2: HalpMap (1809+: cmp dword ptr [ebp+0xC], 0x20; je +6; or esi, 0x80000000)
         sig2 = bytes.fromhex("837D0C20740681CE00000080")
         p2 = data.find(sig2)
         if p2 != -1:
@@ -70,9 +124,50 @@ def patch_hal_nx_bytes(
             report["map_xd_patched"] = True
             print(f"[+] NOPed out HalpMap PTE XD bit 63 write at offset 0x{p2 + 6:X}.")
         elif data.find(bytes.fromhex("837D0C207406909090909090")) != -1:
+            report["map_xd_patched"] = True
             print("[*] Notice: HalpMap PTE XD bit 63 write is already NOPed.")
-        else:
-            print("[-] Warning: HalpMap signature not found in hal.dll.")
+
+        # Patch 2b: 1507-1803 HalpMap (mov eax, 0x80000000 -> mov eax, 0):
+        #   - 1803:      83 FB 20 74 08 B8 00 00 00 80 89 45 14
+        #   - 1703-1709: 83 7D 0C 04 75 0E 21 45 14 B8 00 00 00 80 6A 03 5E 89 45 14
+        #   - 1507-1607: 83 7D 0C 04 75 0E 21 45 F4 B8 00 00 00 80 6A 03 5E 89 45 FC
+        legacy_map_variants = [
+            (
+                bytes.fromhex("83FB207408B800000080894514"),
+                bytes.fromhex("83FB207408B800000000894514"),
+                9,
+            ),
+            (
+                bytes.fromhex("837D0C04750E214514B8000000806A035E894514"),
+                bytes.fromhex("837D0C04750E214514B8000000006A035E894514"),
+                13,
+            ),
+            (
+                bytes.fromhex("837D0C04750E2145F4B8000000806A035E8945FC"),
+                bytes.fromhex("837D0C04750E2145F4B8000000006A035E8945FC"),
+                13,
+            ),
+        ]
+        if not report["map_xd_patched"]:
+            for orig_s, done_s, byte_rel in legacy_map_variants:
+                idx = data.find(orig_s)
+                if idx != -1:
+                    data[idx + byte_rel] = 0x00
+                    report["map_xd_patched"] = True
+                    print(
+                        f"[+] Cleared legacy HalpMap PTE XD bit 63 immediate at offset 0x{idx + byte_rel:X} (0x80000000 -> 0)."
+                    )
+                    break
+                if data.find(done_s) != -1:
+                    report["map_xd_patched"] = True
+                    print(
+                        "[*] Notice: Legacy HalpMap PTE XD bit 63 immediate is already cleared."
+                    )
+                    break
+            else:
+                print(
+                    "[*] Notice: HalpMap unconditional XD signature not present in this HAL build."
+                )
 
     if patch_ap_trampoline:
         # Patch 3: AP Real-Mode Trampoline Dynamic NX Detection

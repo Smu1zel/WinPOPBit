@@ -10,7 +10,6 @@ containing:
   - badblobs.xml
   - badblobs_via_u3xxx.xml
   - badblobs_win10_nx.xml
-  - badblobs_win10_nx_forcepae.xml
   - LICENSE
   - LICENSE.PEFILE
   - blobs/README.txt
@@ -362,7 +361,6 @@ def create_release_zip(root_dir: Path, exe_path: Path, output_zip: Path):
         (root_dir / "badblobs.xml", "badblobs.xml"),
         (root_dir / "badblobs_via_u3xxx.xml", "badblobs_via_u3xxx.xml"),
         (root_dir / "badblobs_win10_nx.xml", "badblobs_win10_nx.xml"),
-        (root_dir / "badblobs_win10_nx_forcepae.xml", "badblobs_win10_nx_forcepae.xml"),
         (root_dir / "LICENSE", "LICENSE"),
         (root_dir / "LICENSE.PEFILE", "LICENSE.PEFILE"),
         (root_dir / "blobs" / "README.txt", "blobs/README.txt"),

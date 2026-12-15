@@ -26,4 +26,5 @@ from . import winload
 from . import winload_nx
 from . import winload_pae
 from . import hal_nx
+from . import refs_cache
 from . import provtool

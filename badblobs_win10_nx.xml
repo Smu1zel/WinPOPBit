@@ -33,6 +33,39 @@
         </Options>
     </Blob>
 
+    <!-- Windows Boot Loader: Force PAE bypass (CPUID.01h:EDX[6] hidden on Pentium M Banias; no-op on CPUs that advertise PAE) -->
+    <Blob id="winload_boot_exe_pae" action="patch" patcher="winload_pae" enabled="true">
+        <Target>Windows/System32/boot/winload.exe</Target>
+        <Description>Windows Boot Loader Legacy BIOS Boot (Forces PAE by bypassing CPUID PAE flag check)</Description>
+        <Options>
+            <Option name="force_pae" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="winload_sys32_exe_pae" action="patch" patcher="winload_pae" enabled="true">
+        <Target>Windows/System32/winload.exe</Target>
+        <Description>Windows Boot Loader Legacy BIOS System32 (Forces PAE by bypassing CPUID PAE flag check)</Description>
+        <Options>
+            <Option name="force_pae" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="winload_boot_efi_pae" action="patch" patcher="winload_pae" enabled="true">
+        <Target>Windows/System32/boot/winload.efi</Target>
+        <Description>Windows Boot Loader 32-bit UEFI Boot (Forces PAE by bypassing CPUID PAE flag check)</Description>
+        <Options>
+            <Option name="force_pae" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="winload_sys32_efi_pae" action="patch" patcher="winload_pae" enabled="true">
+        <Target>Windows/System32/winload.efi</Target>
+        <Description>Windows Boot Loader 32-bit UEFI System32 (Forces PAE by bypassing CPUID PAE flag check)</Description>
+        <Options>
+            <Option name="force_pae" value="true" />
+        </Options>
+    </Blob>
+
     <!-- Windows Boot Loader (winresume): In-place NX bypass and EFER.NXE safety patch -->
     <!-- winresume happens to share a lot of code with winload, so not patching this -->
     <!-- breaks booting if Fast Startup is enabled, or if the user ever hibernates. -->
@@ -73,6 +106,15 @@
         <Options>
             <Option name="patch_pte" value="true" />
             <Option name="patch_ap_trampoline" value="true" />
+        </Options>
+    </Blob>
+
+    <!-- ReFS Filesystem Driver: 64-byte cache-line fallback for CPUs with CPUID.00h:EAX < 4 (e.g. Pentium M Banias, Pentium 4 Willamette/Northwood) -->
+    <Blob id="refs_sys" action="patch" patcher="refs_cache" enabled="true">
+        <Target>Windows/System32/drivers/refs.sys</Target>
+        <Description>Windows ReFS Driver (Uses built-in 64-byte cache-line fallback to avoid ExDeleteResourceLite BSOD on CPUID level &lt; 4 CPUs)</Description>
+        <Options>
+            <Option name="force_default_cache_line" value="true" />
         </Options>
     </Blob>
 

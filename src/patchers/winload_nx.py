@@ -46,39 +46,160 @@ def patch_winload_nx_bytes(
     }
 
     if patch_nx:
-        # Match mov dword ptr [esp+...], 0x1A014
-        pattern_flag = re.compile(rb"(\xC7[\x44\x45].{1,2}\x14\xA0)\x01\x00")
-        pattern_already = re.compile(rb"(\xC7[\x44\x45].{1,2}\x14\xA0)\x00\x00")
-        m = pattern_flag.search(data)
-        if m:
-            idx = m.end() - 2
-            data[idx] = 0x00
-            report["nx_flag_patched"] = True
-            print(
-                f"[+] Patched OslMain BlpLibraryParameters NX flag at offset 0x{idx:X} (0x1A014 -> 0x0A014)."
+        # 1. Disable NX initialization across Windows 10 versions (1507 - 22H2):
+        #    - 1904x (2004-22H2): mov dword ptr [esp+disp8], 0x1A014 (C7 44/45 .. 14 A0 01 00)
+        #    - 1803-1903:         or dword ptr [esp+disp8], 0x1A000  (81 4C 24 .. 00 A0 01 00)
+        #    - 1709 winload:      or ecx, 0x1A000                    (81 C9 00 A0 01 00 after F3 A5)
+        #    - 1703 / 1709 resume:or eax, 0x1A000                    (8B 44 24 .. 0D 00 A0 01 00)
+        #    - 1507-1607:         OslpMain / RmMain has no LF_ENABLE_NX flag and instead directly
+        #                         calls Archx86ReadMsr/WriteMsr on IA32_MISC_ENABLE (0x1A0) and
+        #                         IA32_EFER (0xC0000080). Patch 'jne +disp' to 'jmp +(disp+0x16)'
+        #                         to skip both MSR sequences cleanly, and NOP the error-path EFER restore.
+        flag_variants = [
+            (
+                "mov [esp+..], 0x1A014",
+                re.compile(rb"(\xC7[\x44\x45].{1,2}\x14\xA0)\x01\x00", re.DOTALL),
+                re.compile(rb"(\xC7[\x44\x45].{1,2}\x14\xA0)\x00\x00", re.DOTALL),
+                -2,
+            ),
+            (
+                "or [esp+..], 0x1A000",
+                re.compile(rb"(\x81\x4C\x24.\x00\xA0)\x01\x00", re.DOTALL),
+                re.compile(rb"(\x81\x4C\x24.\x00\xA0)\x00\x00", re.DOTALL),
+                -2,
+            ),
+            (
+                "or ecx, 0x1A000",
+                re.compile(rb"(\xF3\xA5.{0,12}\x81\xC9\x00\xA0)\x01\x00", re.DOTALL),
+                re.compile(rb"(\xF3\xA5.{0,12}\x81\xC9\x00\xA0)\x00\x00", re.DOTALL),
+                -2,
+            ),
+            (
+                "or eax, 0x1A000",
+                re.compile(rb"(\xF3\xA5\x8B\x44\x24.\x0D\x00\xA0)\x01\x00", re.DOTALL),
+                re.compile(rb"(\xF3\xA5\x8B\x44\x24.\x0D\x00\xA0)\x00\x00", re.DOTALL),
+                -2,
+            ),
+        ]
+
+        matched_flag = False
+        for desc, pat_orig, pat_done, rel_idx in flag_variants:
+            m = pat_orig.search(data)
+            if m:
+                idx = m.end() + rel_idx
+                data[idx] = 0x00
+                report["nx_flag_patched"] = True
+                matched_flag = True
+                print(
+                    f"[+] Patched OslMain BlpLibraryParameters NX flag ({desc}) at offset 0x{idx:X}."
+                )
+                break
+            if pat_done.search(data):
+                report["nx_flag_already_patched"] = True
+                matched_flag = True
+                print(
+                    f"[*] Notice: OslMain BlpLibraryParameters NX flag ({desc}) is already patched."
+                )
+                break
+
+        if not matched_flag:
+            # Windows 10 1507 / 1511 / 1607 direct OslpMain / RmMain EFER.NXE enablement:
+            #   test dword ptr [ebp+..]/[esp+..], 0x100000  ; CPUID NX bit 20
+            #   mov edi/esi, 0x1A0                          ; IA32_MISC_ENABLE
+            #   jne +disp8                                  ; jumps over 0x1A0 block to EFER block
+            #   ... (disp8 bytes) ...
+            #   mov edi/esi, 0xC0000080                     ; IA32_EFER
+            #   mov ecx, edi/esi
+            #   call Archx86ReadMsr
+            #   push edx; or eax, 0x800; push eax; push edi/esi; call Archx86WriteMsr (22 bytes = 0x16)
+            direct_efer_pat = re.compile(
+                rb"(\xF7(?:\x45.|\x84\x24.{4})\x00\x00\x10\x00[\xBE\xBF]\xA0\x01\x00\x00)"
+                rb"(\x75|\xEB)(.)"
+                rb"(.{16,48})"
+                rb"([\xBE\xBF]\x80\x00\x00\xC0\x8B[\xCE\xCF]\xE8.{4}"
+                rb"(?:\x52\x0D\x00\x08\x00\x00\x50[\x56\x57]\xE8.{4}|\x90{13}))",
+                re.DOTALL,
             )
-        elif pattern_already.search(data):
-            report["nx_flag_already_patched"] = True
-            print(
-                "[*] Notice: OslMain BlpLibraryParameters NX flag is already patched (0x0A014)."
+            m_dir = direct_efer_pat.search(data)
+            if m_dir:
+                jmp_off = m_dir.start(2)
+                opcode = data[jmp_off]
+                disp = data[jmp_off + 1]
+                efer_start = m_dir.start(5)
+                efer_end = m_dir.end(5)
+                expected_orig_disp = efer_start - (jmp_off + 2)
+                expected_patched_disp = efer_end - (jmp_off + 2)
+                if opcode == 0x75 and disp == expected_orig_disp and expected_patched_disp <= 0x7F:
+                    data[jmp_off] = 0xEB
+                    data[jmp_off + 1] = expected_patched_disp
+                    report["nx_flag_patched"] = True
+                    matched_flag = True
+                    print(
+                        f"[+] Patched legacy OslpMain/RmMain direct EFER.NXE setup at offset 0x{jmp_off:X} "
+                        f"(75 {disp:02X} -> EB {expected_patched_disp:02X})."
+                    )
+                elif opcode == 0xEB and disp == expected_patched_disp:
+                    report["nx_flag_already_patched"] = True
+                    matched_flag = True
+                    print(
+                        "[*] Notice: Legacy OslpMain/RmMain direct EFER.NXE setup is already bypassed."
+                    )
+
+            # Also NOP the matching 1507-1607 error-return EFER restore call sequence:
+            #   mov esi/edi, 0xC0000080; mov ecx, esi/edi; [optional 0-24B global clears]
+            #   call Archx86ReadMsr; (xor edx, 0 | xor edx, ebx); xor eax, 0x800; push edx; push eax; push esi/edi; call Archx86WriteMsr
+            legacy_restore_pat = re.compile(
+                rb"[\xBE\xBF]\x80\x00\x00\xC0\x8B[\xCE\xCF].{0,24}"
+                rb"(\xE8.{4}(?:\x83\xF2\x00|\x33\xD3)\x35\x00\x08\x00\x00\x52\x50[\x56\x57]\xE8.{4})",
+                re.DOTALL,
             )
-        else:
-            print(
-                "[-] Warning: OslMain BlpLibraryParameters NX flag pattern (0x1A014) not found in winload."
-            )
+            m_lres = legacy_restore_pat.search(data)
+            if m_lres:
+                rs, re_ = m_lres.span(1)
+                data[rs:re_] = b"\x90" * (re_ - rs)
+                report["msr_restore_patched"] = True
+                print(
+                    f"[+] NOPed out legacy OslpMain/RmMain EFER.NXE restore at offset 0x{rs:X} ({re_ - rs} bytes)."
+                )
+
+            if not matched_flag:
+                print(
+                    "[-] Warning: OslMain BlpLibraryParameters NX flag / legacy EFER pattern not found in winload."
+                )
 
     if patch_msr_fallback:
-        # ArchInitializeProcessorFeatures WRMSR: or eax, 0x800; ...; wrmsr
-        m1 = re.search(rb"\x0D\x00\x08\x00\x00.{1,15}\x0F\x30", data)
-        if m1:
+        # ArchInitializeProcessorFeatures / HiberResume WRMSR:
+        # Check BOTH inline (1809-22H2 + winresume HiberResume) and helper call (1703-1803)
+        # independently so binaries containing both are patched completely on the first pass.
+        init_matches = list(
+            re.finditer(rb"\x0D\x00\x08\x00\x00.{0,15}\x0F\x30", data, re.DOTALL)
+        )
+        for m1 in init_matches:
             wrmsr_idx = m1.end() - 2
             data[wrmsr_idx : wrmsr_idx + 2] = b"\x90\x90"
             report["msr_init_patched"] = True
             print(
-                f"[+] NOPed out ArchInitializeProcessorFeatures EFER WRMSR at offset 0x{wrmsr_idx:X}."
+                f"[+] NOPed out inline EFER.NXE WRMSR at offset 0x{wrmsr_idx:X}."
             )
-        else:
-            if re.search(rb"\x0D\x00\x08\x00\x00.{1,15}\x90\x90", data):
+
+        helper_init_pat = re.compile(
+            rb"\xBE\x80\x00\x00\xC0.{0,40}(\x52\x0D\x00\x08\x00\x00\x50[\x56\x57]\xE8.{4})",
+            re.DOTALL,
+        )
+        for m1h in helper_init_pat.finditer(data):
+            s1, e1 = m1h.span(1)
+            data[s1:e1] = b"\x90" * (e1 - s1)
+            report["msr_init_patched"] = True
+            print(
+                f"[+] NOPed out ArchInitializeProcessorFeatures Archx86WriteMsr(EFER) at offset 0x{s1:X}."
+            )
+
+        if not report["msr_init_patched"]:
+            if (
+                re.search(rb"\x0D\x00\x08\x00\x00.{0,15}\x90\x90", data, re.DOTALL)
+                or re.search(rb"\xBE\x80\x00\x00\xC0.{0,40}\x90{13}", data, re.DOTALL)
+                or report["nx_flag_already_patched"]
+            ):
                 print(
                     "[*] Notice: ArchInitializeProcessorFeatures EFER WRMSR is already NOPed."
                 )
@@ -87,17 +208,35 @@ def patch_winload_nx_bytes(
                     "[-] Notice: ArchInitializeProcessorFeatures EFER WRMSR pattern not found."
                 )
 
-        # ArchRestoreProcessorFeatures WRMSR: and eax, ~0x800; wrmsr
-        m2 = re.search(rb"\x25\xFF\xF7\xFF\xFF\x0F\x30", data)
-        if m2:
+        # ArchRestoreProcessorFeatures WRMSR:
+        # Check BOTH inline (1809-22H2) and helper call (1703-1803) independently.
+        restore_matches = list(re.finditer(rb"\x25\xFF\xF7\xFF\xFF\x0F\x30", data))
+        for m2 in restore_matches:
             wrmsr_idx2 = m2.end() - 2
             data[wrmsr_idx2 : wrmsr_idx2 + 2] = b"\x90\x90"
             report["msr_restore_patched"] = True
             print(
                 f"[+] NOPed out ArchRestoreProcessorFeatures EFER WRMSR at offset 0x{wrmsr_idx2:X}."
             )
-        else:
-            if re.search(rb"\x25\xFF\xF7\xFF\xFF\x90\x90", data):
+
+        helper_res_pat = re.compile(
+            rb"\xBE\x80\x00\x00\xC0.{0,24}(\x52\x25\xFF\xF7\xFF\xFF\x50[\x56\x57]\xE8.{4})",
+            re.DOTALL,
+        )
+        for m2h in helper_res_pat.finditer(data):
+            s2, e2 = m2h.span(1)
+            data[s2:e2] = b"\x90" * (e2 - s2)
+            report["msr_restore_patched"] = True
+            print(
+                f"[+] NOPed out ArchRestoreProcessorFeatures Archx86WriteMsr(EFER) at offset 0x{s2:X}."
+            )
+
+        if not report["msr_restore_patched"]:
+            if (
+                re.search(rb"\x25\xFF\xF7\xFF\xFF\x90\x90", data)
+                or re.search(rb"\xBE\x80\x00\x00\xC0.{0,24}\x90{13}", data, re.DOTALL)
+                or report["nx_flag_already_patched"]
+            ):
                 print(
                     "[*] Notice: ArchRestoreProcessorFeatures EFER WRMSR is already NOPed."
                 )
@@ -107,62 +246,114 @@ def patch_winload_nx_bytes(
                 )
 
     if patch_ci_filter:
-        filter_sig = bytes.fromhex("8BFF558BEC515153568BF2894DFC5733FF8BDE81FE280400C0")
-        filter_idx = data.find(filter_sig)
-        if filter_idx != -1:
-            data[filter_idx : filter_idx + 5] = bytes.fromhex("31C0C20400")
-            report["ci_filter_patched"] = True
-            print(
-                f"[+] Patched ImgpFilterValidationFailure at offset 0x{filter_idx:X} (31 C0 C2 04 00 -> force STATUS_SUCCESS)."
-            )
-        elif (
-            data.find(
-                bytes.fromhex("31C0C20400515153568BF2894DFC5733FF8BDE81FE280400C0")
-            )
-            != -1
-        ):
-            report["ci_filter_already_patched"] = True
-            print("[*] Notice: ImgpFilterValidationFailure is already patched.")
-        else:
+        # All 32-bit x86 Windows 10 ImgpFilterValidationFailure variants are __fastcall with 1 stack arg (ret 4):
+        ci_tails = [
+            # 1803 - 22H2
+            bytes.fromhex("515153568BF2894DFC5733FF8BDE81FE280400C0"),
+            # 1709
+            bytes.fromhex("515153568BF233DBBA280400C08975FC578BF93BF2740881FE050600C0"),
+            # 1507 - 1703
+            bytes.fromhex("83EC5053568BF233DBBA280400C08975F8895DF4578BF93BF2740881FE050600C0"),
+        ]
+        prologue_orig = bytes.fromhex("8BFF558BEC")
+        prologue_patched = bytes.fromhex("31C0C20400")
+
+        ci_found = False
+        for tail in ci_tails:
+            filter_idx = data.find(prologue_orig + tail)
+            if filter_idx != -1:
+                data[filter_idx : filter_idx + 5] = prologue_patched
+                report["ci_filter_patched"] = True
+                ci_found = True
+                print(
+                    f"[+] Patched ImgpFilterValidationFailure at offset 0x{filter_idx:X} (31 C0 C2 04 00 -> force STATUS_SUCCESS)."
+                )
+                break
+            if data.find(prologue_patched + tail) != -1:
+                report["ci_filter_already_patched"] = True
+                ci_found = True
+                print("[*] Notice: ImgpFilterValidationFailure is already patched.")
+                break
+
+        if not ci_found:
             print(
                 "[-] Warning: ImgpFilterValidationFailure signature not found in winload."
             )
 
     # 4. PTE / PDE XD Bit (Bit 63) Suppression:
     # Winload unconditionally sets bit 63 (0x80000000 in high DWORD) on read-only and data PTEs:
-    # - MmPaepMapPhysicalAddress: or edx, 0x80000000 (81 CA 00 00 00 80)
-    # - MmPaeSetVirtualAddressRangeAttributes: or dword ptr [edx+4], 0x80000000 (81 4A 04 00 00 00 80)
+    # - MmPaepMapPhysicalAddress:
+    #     1803-22H2: F7 C1 00 04 00 00 74 (06|0B) 81 CA 00 00 00 80        (6B: or edx, 0x80000000)
+    #     1703-1709: F7 C1 00 04 00 00 74 0B 8B 07 81 4F 04 00 00 00 80    (7B: or dword ptr [edi+4], 0x80000000)
+    #     1507-1607: F7 C1 00 04 00 00 74 07 81 4F 04 00 00 00 80          (7B: or dword ptr [edi+4], 0x80000000)
+    # - MmPaeSetVirtualAddressRangeAttributes:
+    #     1809-22H2: 83 22 FD 81 4A 04 00 00 00 80                         (7B: or dword ptr [edx+4], 0x80000000)
+    #     1507-1511: 83 21 FD 89 41 04 81 49 04 00 00 00 80                (7B: or dword ptr [ecx+4], 0x80000000)
     # On CPUs without NX, bit 63 is a reserved bit in PAE mode. Setting it causes an immediate
     # Page Fault #PF with error code 0x000A (RSVD bit violation) as soon as the kernel touches
     # the page (e.g. KUSER_SHARED_DATA at 0xFFD00000). NOPing these ensures all PTEs remain valid.
     if patch_nx:
-        # Patch 1: MmPaepMapPhysicalAddress: 74 06 81 CA 00 00 00 80 -> NOP 6 bytes
-        pte1_sig = bytes.fromhex("740681CA00000080")
-        pte1_idx = data.find(pte1_sig)
-        if pte1_idx != -1:
-            data[pte1_idx + 2 : pte1_idx + 8] = b"\x90" * 6
-            report["pte1_xd_patched"] = True
-            print(
-                f"[+] NOPed out MmPaepMapPhysicalAddress PTE XD bit 63 write at offset 0x{pte1_idx + 2:X}."
-            )
-        elif data.find(bytes.fromhex("7406909090909090")) != -1:
-            print(
-                "[*] Notice: MmPaepMapPhysicalAddress PTE XD bit 63 write is already NOPed."
-            )
+        pte1_variants = [
+            (bytes.fromhex("F7C1000400007406"), bytes.fromhex("81CA00000080")),
+            (bytes.fromhex("F7C100040000740B"), bytes.fromhex("81CA00000080")),
+            (bytes.fromhex("F7C100040000740B8B07"), bytes.fromhex("814F0400000080")),
+            (bytes.fromhex("F7C1000400007407"), bytes.fromhex("814F0400000080")),
+        ]
+        for prefix, instr in pte1_variants:
+            pte1_idx = data.find(prefix + instr)
+            if pte1_idx != -1:
+                off = pte1_idx + len(prefix)
+                data[off : off + len(instr)] = b"\x90" * len(instr)
+                report["pte1_xd_patched"] = True
+                print(
+                    f"[+] NOPed out MmPaepMapPhysicalAddress PTE XD bit 63 write at offset 0x{off:X} ({len(instr)} bytes)."
+                )
+                break
+            if data.find(prefix + b"\x90" * len(instr)) != -1:
+                print(
+                    "[*] Notice: MmPaepMapPhysicalAddress PTE XD bit 63 write is already NOPed."
+                )
+                break
 
-        # Patch 2: MmPaeSetVirtualAddressRangeAttributes: 83 22 FD 81 4A 04 00 00 00 80 -> NOP 7 bytes
-        pte2_sig = bytes.fromhex("8322FD814A0400000080")
-        pte2_idx = data.find(pte2_sig)
-        if pte2_idx != -1:
-            data[pte2_idx + 3 : pte2_idx + 10] = b"\x90" * 7
-            report["pte2_xd_patched"] = True
-            print(
-                f"[+] NOPed out MmPaeSetVirtualAddressRangeAttributes PTE XD bit 63 write at offset 0x{pte2_idx + 3:X}."
-            )
-        elif data.find(bytes.fromhex("8322FD90909090909090")) != -1:
-            print(
-                "[*] Notice: MmPaeSetVirtualAddressRangeAttributes PTE XD bit 63 write is already NOPed."
-            )
+        pte2_variants = [
+            (bytes.fromhex("8322FD"), bytes.fromhex("814A0400000080")),
+            (bytes.fromhex("8321FD894104"), bytes.fromhex("81490400000080")),
+        ]
+        for prefix, instr in pte2_variants:
+            pte2_idx = data.find(prefix + instr)
+            if pte2_idx != -1:
+                off = pte2_idx + len(prefix)
+                data[off : off + len(instr)] = b"\x90" * len(instr)
+                report["pte2_xd_patched"] = True
+                print(
+                    f"[+] NOPed out MmPaeSetVirtualAddressRangeAttributes PTE XD bit 63 write at offset 0x{off:X} ({len(instr)} bytes)."
+                )
+                break
+            if data.find(prefix + b"\x90" * len(instr)) != -1:
+                print(
+                    "[*] Notice: MmPaeSetVirtualAddressRangeAttributes PTE XD bit 63 write is already NOPed."
+                )
+                break
+
+        # Patch 3: 1809/1903 initial PAE page-table builder (OslpBuildPageTables):
+        #   test byte ptr [reg+4], 1; mov [ebp-..], reg; mov [ebp-..], ecx; je +0x0C; or ecx, 0x80000000
+        pte3_pat = re.compile(
+            rb"(\xF6[\x40-\x47]\x04\x01\x89[\x45\x7D].\x89\x4D.\x74\x0C)(\x81\xC9\x00\x00\x00\x80|\x90{6})",
+            re.DOTALL,
+        )
+        m3 = pte3_pat.search(data)
+        if m3:
+            if m3.group(2) == b"\x90" * 6:
+                print(
+                    "[*] Notice: OslpBuildPageTables PTE XD bit 63 write is already NOPed."
+                )
+            else:
+                s3, e3 = m3.span(2)
+                data[s3:e3] = b"\x90" * 6
+                report["pte3_xd_patched"] = True
+                print(
+                    f"[+] NOPed out OslpBuildPageTables PTE XD bit 63 write at offset 0x{s3:X} (6 bytes)."
+                )
 
     return data, report
 
