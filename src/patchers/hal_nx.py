@@ -1,4 +1,5 @@
 import os
+import re
 from . import register_patcher
 from .pe import fix_pe_checksum
 
@@ -62,21 +63,43 @@ def patch_hal_nx_bytes(
                 "[*] Notice: HalpRemapVirtualAddress64 unconditional XD signature not present in this HAL build."
             )
 
-        # Patch 1b: 1809 HalpRemapVirtualAddress64 secondary site:
-        #   and edx, 0x3f; or ecx, 0x1b; or edx, 0x80000000; lea eax, [eax*8 - 0x40000000]
-        sig1b = bytes.fromhex("83E23F83C91B81CA000000808D04C5000000C0")
-        sig1b_done = bytes.fromhex("83E23F83C91B9090909090908D04C5000000C0")
-        p1b = data.find(sig1b)
-        if p1b != -1:
-            data[p1b + 6 : p1b + 12] = b"\x90" * 6
-            report["remap_xd_patched"] = True
-            print(
-                f"[+] NOPed out secondary HalpRemapVirtualAddress64 PTE XD bit 63 write at offset 0x{p1b + 6:X}."
-            )
-        elif data.find(sig1b_done) != -1:
-            print(
-                "[*] Notice: Secondary HalpRemapVirtualAddress64 PTE XD bit 63 write is already NOPed."
-            )
+        # Patch 1b: 1809 / 21390+ HalpRemapVirtualAddress64 secondary sites:
+        #   - 1809:      and edx, 0x3f; or ecx, 0x1b; or edx, 0x80000000; lea eax, [eax*8 - 0x40000000]
+        #   - 21390+:    and ecx, 0x3f; or edx, 0x1b; or ecx, 0x80000000; lea eax, [eax*8 - 0x40000000]
+        #   - 21390+ #2: lea eax, [eax*8 - 0x40000000]; or esi, 0x1b; mov [ebp+0x10], eax; or edx, 0x80000000; mov eax, [ebp+0x10]; mov [eax], esi; mov [eax+4], edx
+        secondary_remap_variants = [
+            (
+                bytes.fromhex("83E23F83C91B81CA000000808D04C5000000C0"),
+                bytes.fromhex("83E23F83C91B9090909090908D04C5000000C0"),
+                6,
+                "Secondary HalpRemapVirtualAddress64[1809]",
+            ),
+            (
+                bytes.fromhex("83E13F83CA1B81C9000000808D04C5000000C0"),
+                bytes.fromhex("83E13F83CA1B9090909090908D04C5000000C0"),
+                6,
+                "HalpRemapVirtualAddress64[21390+]",
+            ),
+            (
+                bytes.fromhex("8D04C5000000C083CE1B89451081CA000000808B45108930895004"),
+                bytes.fromhex("8D04C5000000C083CE1B8945109090909090908B45108930895004"),
+                13,
+                "Secondary HalpRemapVirtualAddress64[21390+]",
+            ),
+        ]
+        for orig_s, done_s, nop_rel, desc in secondary_remap_variants:
+            p1b = data.find(orig_s)
+            if p1b != -1:
+                data[p1b + nop_rel : p1b + nop_rel + 6] = b"\x90" * 6
+                report["remap_xd_patched"] = True
+                print(
+                    f"[+] NOPed out {desc} PTE XD bit 63 write at offset 0x{p1b + nop_rel:X}."
+                )
+            elif data.find(done_s) != -1:
+                report["remap_xd_patched"] = True
+                print(
+                    f"[*] Notice: {desc} PTE XD bit 63 write is already NOPed."
+                )
 
         # Patch 1c: 1507-1803 HalpRemapVirtualAddress64 (mov reg, 0x80000000 -> mov reg, 0):
         #   - 1709-1803: 33 C9 0F AC C7 0C C1 EB 09 BA 00 00 00 80
@@ -116,7 +139,9 @@ def patch_hal_nx_bytes(
                     )
                     break
 
-        # Patch 2: HalpMap (1809+: cmp dword ptr [ebp+0xC], 0x20; je +6; or esi, 0x80000000)
+        # Patch 2: HalpMap
+        #   - 1809-22H2: cmp dword ptr [ebp+0xC], 0x20; je +6; or esi, 0x80000000
+        #   - 21390+:    cmp dword ptr [ebp+0xC], 4; jne rel32; push 3; pop edx; or esi, 0x80000000; cmp [ebp-8], 1
         sig2 = bytes.fromhex("837D0C20740681CE00000080")
         p2 = data.find(sig2)
         if p2 != -1:
@@ -126,6 +151,28 @@ def patch_hal_nx_bytes(
         elif data.find(bytes.fromhex("837D0C207406909090909090")) != -1:
             report["map_xd_patched"] = True
             print("[*] Notice: HalpMap PTE XD bit 63 write is already NOPed.")
+        else:
+            pat_map_co = re.compile(
+                rb"\x83\x7D\x0C\x04\x0F\x85.{4}\x6A\x03\x5A(\x81\xCE\x00\x00\x00\x80)\x83\x7D\xF8\x01",
+                re.DOTALL,
+            )
+            pat_map_co_done = re.compile(
+                rb"\x83\x7D\x0C\x04\x0F\x85.{4}\x6A\x03\x5A\x90{6}\x83\x7D\xF8\x01",
+                re.DOTALL,
+            )
+            m2co = pat_map_co.search(data)
+            if m2co:
+                s2, e2 = m2co.span(1)
+                data[s2:e2] = b"\x90" * 6
+                report["map_xd_patched"] = True
+                print(
+                    f"[+] NOPed out HalpMap[21390+] PTE XD bit 63 write at offset 0x{s2:X}."
+                )
+            elif pat_map_co_done.search(data):
+                report["map_xd_patched"] = True
+                print(
+                    "[*] Notice: HalpMap[21390+] PTE XD bit 63 write is already NOPed."
+                )
 
         # Patch 2b: 1507-1803 HalpMap (mov eax, 0x80000000 -> mov eax, 0):
         #   - 1803:      83 FB 20 74 08 B8 00 00 00 80 89 45 14

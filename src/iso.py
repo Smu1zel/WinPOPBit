@@ -1,5 +1,6 @@
 import os
 import sys
+import struct
 import subprocess
 import shutil
 import re
@@ -260,6 +261,109 @@ def check_free_disk_space(input_iso: str, work_dir: str, output_iso: str):
             f"[+] Output drive disk space check ({out_drive}): {_format_bytes(out_free)} free "
             f"(required: {_format_bytes(required_out)})."
         )
+
+
+def extract_eltorito_boot_images(iso_path: str, out_dir: str) -> tuple:
+    """
+    Parses the ISO9660 El Torito Boot Catalog of `iso_path` and extracts any
+    BIOS (platform 0x00) and UEFI (platform 0xEF) boot images into `out_dir`.
+    Returns `(bios_img_path, uefi_img_path)` (either may be None if absent).
+
+    Used as a fallback when an ISO (such as unofficial/custom builds like
+    Sun Valley 32 / build 22000 x86) embeds its El Torito boot images without
+    also storing boot\\etfsboot.com or efi\\microsoft\\boot\\efisys.bin inside
+    the UDF filesystem.
+    """
+    bios_out = None
+    uefi_out = None
+    if not iso_path or not os.path.isfile(iso_path):
+        return (None, None)
+
+    SECTOR = 2048
+    try:
+        with open(iso_path, "rb") as f:
+            catalog_lba = None
+            for sec in range(16, 48):
+                f.seek(sec * SECTOR)
+                vd = f.read(SECTOR)
+                if len(vd) < 0x4B:
+                    break
+                vd_type = vd[0]
+                if vd_type == 0xFF:
+                    break
+                if (
+                    vd_type == 0x00
+                    and vd[1:6] == b"CD001"
+                    and vd[7:30] == b"EL TORITO SPECIFICATION"
+                ):
+                    catalog_lba = struct.unpack_from("<I", vd, 0x47)[0]
+                    break
+
+            if not catalog_lba:
+                return (None, None)
+
+            f.seek(catalog_lba * SECTOR)
+            cat = f.read(SECTOR)
+            if len(cat) < 64 or cat[0] != 0x01:
+                return (None, None)
+
+            os.makedirs(out_dir, exist_ok=True)
+            entries = []
+            # Initial/Default entry at offset 32 uses the platform ID from the Validation Entry (cat[1])
+            init_plat = cat[1]
+            if cat[32] == 0x88:
+                sec_cnt = struct.unpack_from("<H", cat, 32 + 6)[0]
+                load_lba = struct.unpack_from("<I", cat, 32 + 8)[0]
+                entries.append((init_plat, sec_cnt, load_lba))
+
+            # Walk subsequent Section Headers (0x90 / 0x91) and their Section Entries
+            off = 64
+            while off + 32 <= len(cat):
+                hdr_id = cat[off]
+                if hdr_id not in (0x90, 0x91):
+                    break
+                sec_plat = cat[off + 1]
+                num_ent = struct.unpack_from("<H", cat, off + 2)[0]
+                off += 32
+                for _ in range(num_ent):
+                    if off + 32 > len(cat):
+                        break
+                    if cat[off] == 0x88:
+                        sec_cnt = struct.unpack_from("<H", cat, off + 6)[0]
+                        load_lba = struct.unpack_from("<I", cat, off + 8)[0]
+                        entries.append((sec_plat, sec_cnt, load_lba))
+                    off += 32
+                if hdr_id == 0x91:
+                    break
+
+            for plat, sec_cnt, load_lba in entries:
+                if load_lba == 0:
+                    continue
+                size_bytes = (sec_cnt * 512) if sec_cnt > 0 else 4096
+                f.seek(load_lba * SECTOR)
+                img_bytes = f.read(size_bytes)
+                # For UEFI FAT images where sec_cnt was encoded as 0/1, inspect FAT BPB total sectors
+                if plat == 0xEF and len(img_bytes) >= 512 and size_bytes <= 4096:
+                    bps = struct.unpack_from("<H", img_bytes, 11)[0]
+                    tot16 = struct.unpack_from("<H", img_bytes, 19)[0]
+                    tot32 = struct.unpack_from("<I", img_bytes, 32)[0]
+                    tot = tot16 or tot32
+                    if bps in (512, 1024, 2048, 4096) and 0 < tot * bps <= 64 * 1024 * 1024:
+                        f.seek(load_lba * SECTOR)
+                        img_bytes = f.read(tot * bps)
+
+                if plat == 0x00 and bios_out is None:
+                    bios_out = os.path.join(out_dir, "eltorito_etfsboot.com")
+                    with open(bios_out, "wb") as out_f:
+                        out_f.write(img_bytes)
+                elif plat == 0xEF and uefi_out is None:
+                    uefi_out = os.path.join(out_dir, "eltorito_efisys.bin")
+                    with open(uefi_out, "wb") as out_f:
+                        out_f.write(img_bytes)
+    except Exception as e:
+        print(f"[-] Warning: Failed to parse El Torito boot catalog from {iso_path}: {e}")
+
+    return (bios_out, uefi_out)
 
 
 def build_iso(
@@ -539,6 +643,22 @@ def build_iso(
     print("=" * 70)
     etfsboot = os.path.join(iso_files_dir, "boot", "etfsboot.com")
     efisys = os.path.join(iso_files_dir, "efi", "microsoft", "boot", "efisys.bin")
+    eltorito_dir = os.path.join(work_dir, "eltorito_boot")
+
+    if (not os.path.exists(etfsboot) or not os.path.exists(efisys)) and (
+        input_iso.lower().endswith(".iso") and os.path.isfile(input_iso)
+    ):
+        el_bios, el_uefi = extract_eltorito_boot_images(input_iso, eltorito_dir)
+        if not os.path.exists(etfsboot) and el_bios:
+            print(
+                f"[*] boot\\etfsboot.com not in UDF tree; extracted BIOS boot image from El Torito catalog ({os.path.getsize(el_bios)} bytes)."
+            )
+            etfsboot = el_bios
+        if not os.path.exists(efisys) and el_uefi:
+            print(
+                f"[*] efi\\microsoft\\boot\\efisys.bin not in UDF tree; extracted UEFI boot image from El Torito catalog ({os.path.getsize(el_uefi)} bytes)."
+            )
+            efisys = el_uefi
 
     has_bios = os.path.exists(etfsboot)
     has_uefi = os.path.exists(efisys)
@@ -579,7 +699,7 @@ def build_iso(
     # then the workspace folder itself. Only items this build creates are deleted, so a
     # custom --work-dir that holds other files (or the output ISO) is left in place.
     print(f"[*] Cleaning up build workspace: {work_dir}...")
-    for path in (iso_files_dir, mount_dir, re_mount_dir):
+    for path in (iso_files_dir, mount_dir, re_mount_dir, eltorito_dir):
         force_remove_tree(path)
     for path in (local_boot_wim, local_install_wim):
         if os.path.exists(path):

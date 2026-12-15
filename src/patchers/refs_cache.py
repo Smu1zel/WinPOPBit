@@ -38,36 +38,70 @@ def patch_refs_cache_bytes(data: bytearray, force_default_cache_line: bool = Tru
     }
 
     if force_default_cache_line:
-        pat_orig = re.compile(
-            rb"\xA1.{4}\x85\xC0(\x74\x06)\xFF\xD0\x8B\xD8\xEB\x14"
-            rb"\xC7\x05.{4}\x06\x00\x00\x00\xC7\x05.{4}\x40\x00\x00\x00",
-            re.DOTALL,
-        )
-        pat_done = re.compile(
-            rb"\xA1.{4}\x85\xC0\xEB\x06\xFF\xD0\x8B\xD8\xEB\x14"
-            rb"\xC7\x05.{4}\x06\x00\x00\x00\xC7\x05.{4}\x40\x00\x00\x00",
-            re.DOTALL,
-        )
+        # Variant 1 (Windows 10 1803 - 22H2):
+        #   mov eax, [g_QueryCacheLineFn]; test eax, eax; je +6; call eax; mov ebx, eax; jmp +0x14;
+        #   mov [g_CacheLineShift], 6; mov [g_CacheLineSize], 0x40
+        # Variant 2 (Windows 10/11 Cobalt 21390 / 22000):
+        #   mov eax, [g_QueryCacheLineFn]; test eax, eax; je +0x13; call eax; mov esi, eax;
+        #   test esi, esi; jns +0x1F; call RefsCleanup; mov eax, esi; pop edi; pop esi; pop ecx; ret;
+        #   mov [g_CacheLineShift], 6; mov [g_CacheLineSize], 0x40
+        variants = [
+            (
+                re.compile(
+                    rb"\xA1.{4}\x85\xC0(\x74\x06)\xFF\xD0\x8B\xD8\xEB\x14"
+                    rb"\xC7\x05.{4}\x06\x00\x00\x00\xC7\x05.{4}\x40\x00\x00\x00",
+                    re.DOTALL,
+                ),
+                re.compile(
+                    rb"\xA1.{4}\x85\xC0\xEB\x06\xFF\xD0\x8B\xD8\xEB\x14"
+                    rb"\xC7\x05.{4}\x06\x00\x00\x00\xC7\x05.{4}\x40\x00\x00\x00",
+                    re.DOTALL,
+                ),
+                "74 06 -> EB 06",
+            ),
+            (
+                re.compile(
+                    rb"\xA1.{4}\x85\xC0(\x74\x13)\xFF\xD0\x8B\xF0\x85\xF6\x79\x1F\xE8.{4}\x8B\xC6\x5F\x5E\x59\xC3"
+                    rb"\xC7\x05.{4}\x06\x00\x00\x00\xC7\x05.{4}\x40\x00\x00\x00",
+                    re.DOTALL,
+                ),
+                re.compile(
+                    rb"\xA1.{4}\x85\xC0\xEB\x13\xFF\xD0\x8B\xF0\x85\xF6\x79\x1F\xE8.{4}\x8B\xC6\x5F\x5E\x59\xC3"
+                    rb"\xC7\x05.{4}\x06\x00\x00\x00\xC7\x05.{4}\x40\x00\x00\x00",
+                    re.DOTALL,
+                ),
+                "74 13 -> EB 13",
+            ),
+        ]
 
-        matches = list(pat_orig.finditer(data))
-        if len(matches) == 1:
-            off = matches[0].start(1)
-            data[off] = 0xEB
-            report["refs_cache_patched"] = True
-            print(
-                f"[+] Patched refs.sys cache-line query fallback at offset 0x{off:X} (74 06 -> EB 06, default 64-byte cache line)."
-            )
-        elif len(matches) > 1:
-            offsets = ", ".join(f"0x{m.start(1):X}" for m in matches)
-            print(
-                f"[-] Warning: Multiple refs.sys cache-line fallback candidates found ({offsets}); skipping."
-            )
-        elif pat_done.search(data):
-            report["refs_cache_already_patched"] = True
-            print(
-                "[*] Notice: refs.sys cache-line query fallback is already patched (EB 06)."
-            )
-        else:
+        matched = False
+        for pat_orig, pat_done, desc in variants:
+            matches = list(pat_orig.finditer(data))
+            if len(matches) == 1:
+                off = matches[0].start(1)
+                data[off] = 0xEB
+                report["refs_cache_patched"] = True
+                matched = True
+                print(
+                    f"[+] Patched refs.sys cache-line query fallback at offset 0x{off:X} ({desc}, default 64-byte cache line)."
+                )
+                break
+            elif len(matches) > 1:
+                offsets = ", ".join(f"0x{m.start(1):X}" for m in matches)
+                print(
+                    f"[-] Warning: Multiple refs.sys cache-line fallback candidates found ({offsets}); skipping."
+                )
+                matched = True
+                break
+            elif pat_done.search(data):
+                report["refs_cache_already_patched"] = True
+                matched = True
+                print(
+                    f"[*] Notice: refs.sys cache-line query fallback is already patched ({desc})."
+                )
+                break
+
+        if not matched:
             print(
                 "[*] Notice: refs.sys RelationCache query pattern not present in this build (Windows 10 1507-1709)."
             )

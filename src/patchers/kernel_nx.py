@@ -178,13 +178,13 @@ def patch_kernel_nx_bytes(
             rb"\x0B\xC7\x74\x38.{4,16}(\x0D\x00\x00\x00\x80)\xEB\x29",
             re.DOTALL,
         )
-        # Also catch KVA-shadow PTE writes adjacent to fs:[0x124] -> Process+0x80 -> KvaShadow test (1809-1903)
+        # Also catch KVA-shadow PTE writes adjacent to fs:[0x124] -> Process+0x80 -> KvaShadow test (1809-22000)
         pat_shadow_kva_pre = re.compile(
-            rb"(\x81[\xC8-\xCF]\x00\x00\x00\x80|\x0D\x00\x00\x00\x80)\xEB.\x64\xA1\x24\x01\x00\x00\x8B\x80\x80\x00\x00\x00\xF7\x80",
+            rb"(\x81[\xC8-\xCF]\x00\x00\x00\x80|\x0D\x00\x00\x00\x80).{0,2}(?:\xEB.|\xE9.{4})\x64\xA1\x24\x01\x00\x00\x8B\x80\x80\x00\x00\x00\xF7\x80",
             re.DOTALL,
         )
         pat_shadow_kva_post = re.compile(
-            rb"\x64\xA1\x24\x01\x00\x00\x8B\x80\x80\x00\x00\x00\xF7\x80.{6}\x74.{1,16}(\x81[\xC8-\xCF]\x00\x00\x00\x80|\x0D\x00\x00\x00\x80)",
+            rb"\x64\xA1\x24\x01\x00\x00\x8B\x80\x80\x00\x00\x00\xF7\x80.{8}(?:\x74.|\x0F\x84.{4}).{0,16}(\x81[\xC8-\xCF]\x00\x00\x00\x80|\x0D\x00\x00\x00\x80)",
             re.DOTALL,
         )
         shadow_patched = 0
@@ -411,13 +411,21 @@ def patch_kernel_nx_bytes(
                 12,
                 "MiWritePteKvaShadow",
             ),
-            # 1809 driver/section PTE builder: test dl, 2; je +6; or ecx, 0x80000000; test dl, 4; je +3; or eax, 4; nop; mov [esi], eax; mov [esi+4], ecx
+            # 1809-22000 driver/section PTE builder: test dl/bl, 2; je +6; or ecx, 0x80000000; test dl/bl, 4; je +3; or eax, 4; nop; mov [esi/edi], eax; mov [esi/edi+4], ecx
             (
                 re.compile(
-                    rb"\xF6\xC2\x02\x74\x06\x81\xC9\x00\x00\x00\x80\xF6\xC2\x04\x74\x03\x83\xC8\x04\x90\x89\x06\x89\x4E\x04"
+                    rb"\xF6[\xC2\xC3]\x02\x74\x06\x81\xC9\x00\x00\x00\x80\xF6[\xC2\xC3]\x04\x74\x03\x83\xC8\x04\x90\x89[\x06\x07]\x89[\x4E\x4F]\x04"
                 ),
                 5,
-                "MiBuildSectionPte[1809]",
+                "MiBuildSectionPte",
+            ),
+            # 21390-22000 section/system PTE builder: je +3; or esi, 0x20; test eax, eax; je +6; or ecx, 0x80000000; test ebx, ebx; je +3; or esi, 4
+            (
+                re.compile(
+                    rb"\x74\x03\x83\xCE\x20\x85\xC0\x74\x06\x81\xC9\x00\x00\x00\x80\x85\xDB\x74\x03\x83\xCE\x04"
+                ),
+                9,
+                "MiBuildSectionPte[21390+]",
             ),
         ]
 
