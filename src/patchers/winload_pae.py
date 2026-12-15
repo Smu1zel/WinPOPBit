@@ -13,10 +13,21 @@ def patch_winload_pae_bytes(data: bytearray, force_pae: bool = True) -> tuple:
 
     In OslMain, winload queries CPUID leaf 1 via Archx86Cpuid and tests bit 6 (0x40)
     of EDX:
-      push 1                         ; 6A 01 (CPUID leaf 1)
-      call Archx86Cpuid              ; E8 xx xx xx xx
-      test byte ptr [esp+disp8], 40h ; F6 44 24 xx 40
-      je fail_not_pae_capable        ; 0F 84 xx xx xx xx -> STATUS_NOT_PAE_CAPABLE (0xC0000260)
+      - Windows 10 1803 / 22H2:
+          push 1                         ; 6A 01
+          call Archx86Cpuid              ; E8 xx xx xx xx
+          test byte ptr [esp+disp8], 40h ; F6 44 24 xx 40
+          je fail_not_pae_capable        ; 0F 84 xx xx xx xx
+      - Windows 10 1809 / 1903:
+          push 1                         ; 6A 01
+          call Archx86Cpuid              ; E8 xx xx xx xx
+          test byte ptr [esp+disp32], 40h; F6 84 24 xx xx xx xx 40
+          je fail_not_pae_capable        ; 0F 84 xx xx xx xx
+      - Windows 10 1507 - 1709:
+          push eax; push edi; push esi   ; 50 57 56 (esi = 1)
+          call Archx86Cpuid              ; E8 xx xx xx xx
+          test byte ptr [esp+disp8], 40h ; F6 44 24 xx 40
+          je fail_not_pae_capable        ; 0F 84 xx xx xx xx
 
     NOPing the conditional jump allows winload to proceed with enabling CR4.PAE and
     booting the Windows 10 x86 PAE kernel.
@@ -27,12 +38,16 @@ def patch_winload_pae_bytes(data: bytearray, force_pae: bool = True) -> tuple:
     }
 
     if force_pae:
+        pae_prefix = (
+            rb"(?:\x6A\x01|[\x50-\x57]{2,3})\xE8.{4}"
+            rb"(?:\xF6\x44\x24.|\xF6\x84\x24.{4}|\xF6\x45.)\x40"
+        )
         pae_pattern = re.compile(
-            rb"\x6A\x01\xE8.{4}(?:\xF6\x44\x24.|\xF6\x45.)\x40(\x0F\x84.{4}|\x74.)",
+            pae_prefix + rb"(\x0F\x84.{4}|\x74.)",
             re.DOTALL,
         )
         already_patched_pattern = re.compile(
-            rb"\x6A\x01\xE8.{4}(?:\xF6\x44\x24.|\xF6\x45.)\x40(?:\x90{6}|\x90{2})",
+            pae_prefix + rb"(?:\x90{6}|\x90{2})",
             re.DOTALL,
         )
 
