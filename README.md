@@ -132,13 +132,16 @@ Works on an Intel Pentium 4 Northwood from 2002!
 You can review [Patching and Installing Windows 11 26H2 Walkthrough](GUIDE_WIN11.md) for guidance on how to practically patch and install Windows 11 on an unsupported system.
 
 ## Credits
-- [Bob Pony](https://www.youtube.com/channel/UCAZzz2Dd9Xh6vTjNcxhqPZw), for letting me test on his machine.
+- [Smu1zel](https://github.com/Smu1zel), project founder and lead.
+- [Bob Pony](https://www.youtube.com/channel/UCAZzz2Dd9Xh6vTjNcxhqPZw), for testing, collaboration, and additional patches.
 - [Omores](https://www.youtube.com/watch?v=vs4bqCEnvUA), for his instrumental AGP driver base.
 - [Inteneich](https://github.com/inteneich) & [Jasmin Sehic](https://github.com/jasminsehic), for exceptional documentation improvements.
+- [RubberWarrior1999](https://github.com/RubberWarrior1999), for important fixes and code review.
+- Bochs, for their accurate x86 MMU/CPUID emulation.
 - QEMU, for making a great emulator and debugger.
 - Google, for making Gemini, a great model that helped me figure this out.
 - IDA, for their invaluable disassembler.
-- Microsoft, for Windows 11.
+- Microsoft, for the Windows operating system.
 
 ## Third-Party Licenses & Notices
 - **pefile**: Licensed under the MIT License (c) 2004-2024 Ero Carrera. See [LICENSE.PEFILE](LICENSE.PEFILE) for details.
