@@ -28,3 +28,4 @@ from . import winload_pae
 from . import hal_nx
 from . import refs_cache
 from . import provtool
+from . import early_bugcheck

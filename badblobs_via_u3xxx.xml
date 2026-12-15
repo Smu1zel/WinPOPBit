@@ -10,6 +10,8 @@
             <Option name="patch_kiset" value="false" />
             <!-- This indirectly disables bugchecks/BSODs. Do not enable unless you are debugging in QEMU. This will not help you resolve BSODs. -->
             <Option name="debug_loop" value="false" />
+            <!-- Restores the Windows 8.1 early boot bugcheck screen (pre-Phase 0); automatically patches both ntoskrnl and winload -->
+            <Option name="restore_early_bugcheck" value="false" />
         </Options>
     </Blob>
 

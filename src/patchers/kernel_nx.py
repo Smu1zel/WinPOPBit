@@ -3,10 +3,14 @@ import re
 import pefile
 from . import register_patcher
 from .pe import fix_pe_checksum
+from .early_bugcheck import patch_kernel_early_bugcheck_bytes
 
 
 def patch_kernel_nx_bytes(
-    data: bytearray, patch_nx: bool = True, enable_debug: bool = False
+    data: bytearray,
+    patch_nx: bool = True,
+    enable_debug: bool = False,
+    restore_early_bugcheck: bool = False,
 ) -> tuple:
     """
     Applies the NX (No-Execute) requirement bypass patch to a raw 32-bit x86 Windows NT kernel bytearray:
@@ -21,7 +25,11 @@ def patch_kernel_nx_bytes(
     Changing the mask from 0x20013CB6 to 0x00013CB6 (B9 B6 3C 01 20 -> B9 B6 3C 01 00) converts
     KF_NX into an optional feature, allowing the system to boot without NX.
     """
-    report = {"nx_patched": False, "debug_loop_patched": False}
+    report = {
+        "nx_patched": False,
+        "debug_loop_patched": False,
+        "early_bugcheck_patched": False,
+    }
 
     if patch_nx:
         # Signature:
@@ -516,6 +524,15 @@ def patch_kernel_nx_bytes(
         except Exception as e:
             print(f"[-] Warning: Failed to patch KeBugCheckEx debug loop: {e}")
 
+    # Optional Windows 8.1 Early Boot BugCheck Screen restoration (Disabled by default)
+    if restore_early_bugcheck:
+        data, eb_report = patch_kernel_early_bugcheck_bytes(data)
+        report["early_bugcheck_patched"] = bool(
+            eb_report.get("kernel_heap_expanded")
+            or eb_report.get("static_console_kernel")
+            or eb_report.get("kernel_clts_patched")
+        )
+
     return data, report
 
 
@@ -526,6 +543,7 @@ def patch_kernel_nx_file(
     patch_nx: bool = True,
     debug_loop: bool = False,
     enable_debug: bool = False,
+    restore_early_bugcheck: bool = False,
     **kwargs,
 ) -> bool:
     """
@@ -544,7 +562,12 @@ def patch_kernel_nx_file(
     with open(input_path, "rb") as f:
         data = bytearray(f.read())
 
-    modified_data, report = patch_kernel_nx_bytes(data, patch_nx, is_debug)
+    modified_data, report = patch_kernel_nx_bytes(
+        data,
+        patch_nx=patch_nx,
+        enable_debug=is_debug,
+        restore_early_bugcheck=restore_early_bugcheck,
+    )
 
     with open(output_path, "wb") as f:
         f.write(modified_data)
