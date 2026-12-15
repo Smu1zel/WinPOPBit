@@ -45,6 +45,7 @@ def patch_winload_nx_bytes(
         "ci_filter_already_patched": False,
     }
 
+    is_w8_winresume = False
     if patch_nx:
         # 1. Disable NX initialization across Windows 10 versions (1507 - 22H2):
         #    - 1904x (2004-22H2): mov dword ptr [esp+disp8], 0x1A014 (C7 44/45 .. 14 A0 01 00)
@@ -163,11 +164,25 @@ def patch_winload_nx_bytes(
                 )
 
             if not matched_flag:
-                print(
-                    "[-] Warning: OslMain BlpLibraryParameters NX flag / legacy EFER pattern not found in winload."
-                )
+                if b"\x80\x00\x00\xC0" not in data:
+                    print(
+                        "[*] Notice: No EFER.NXE setup present in this winload build (Windows 8.0 / 8.1)."
+                    )
+                elif re.search(
+                    rb"\xB9\x80\x00\x00\xC0\x0F\x32\x0D\x00\x08\x00\x00(?:\x0F\x30|\x90\x90)",
+                    data,
+                ):
+                    is_w8_winresume = True
+                    print(
+                        "[*] Notice: Legacy winresume build (Windows 8.0 / 8.1) uses inline HiberResume EFER.NXE stub."
+                    )
+                else:
+                    print(
+                        "[-] Warning: OslMain BlpLibraryParameters NX flag / legacy EFER pattern not found in winload."
+                    )
 
     if patch_msr_fallback:
+        has_efer_ref = b"\x80\x00\x00\xC0" in data
         # ArchInitializeProcessorFeatures / HiberResume WRMSR:
         # Check BOTH inline (1809-22H2 + winresume HiberResume) and helper call (1703-1803)
         # independently so binaries containing both are patched completely on the first pass.
@@ -195,7 +210,11 @@ def patch_winload_nx_bytes(
             )
 
         if not report["msr_init_patched"]:
-            if (
+            if not has_efer_ref:
+                print(
+                    "[*] Notice: No EFER WRMSR instructions present in this winload build (Windows 8.0 / 8.1)."
+                )
+            elif (
                 re.search(rb"\x0D\x00\x08\x00\x00.{0,15}\x90\x90", data, re.DOTALL)
                 or re.search(rb"\xBE\x80\x00\x00\xC0.{0,40}\x90{13}", data, re.DOTALL)
                 or report["nx_flag_already_patched"]
@@ -232,7 +251,9 @@ def patch_winload_nx_bytes(
             )
 
         if not report["msr_restore_patched"]:
-            if (
+            if not has_efer_ref or is_w8_winresume:
+                pass
+            elif (
                 re.search(rb"\x25\xFF\xF7\xFF\xFF\x90\x90", data)
                 or re.search(rb"\xBE\x80\x00\x00\xC0.{0,24}\x90{13}", data, re.DOTALL)
                 or report["nx_flag_already_patched"]
@@ -246,34 +267,110 @@ def patch_winload_nx_bytes(
                 )
 
     if patch_ci_filter:
-        # All 32-bit x86 Windows 10 ImgpFilterValidationFailure variants are __fastcall with 1 stack arg (ret 4):
-        ci_tails = [
-            # 1803 - 22H2
-            bytes.fromhex("515153568BF2894DFC5733FF8BDE81FE280400C0"),
-            # 1709
-            bytes.fromhex("515153568BF233DBBA280400C08975FC578BF93BF2740881FE050600C0"),
-            # 1507 - 1703
-            bytes.fromhex("83EC5053568BF233DBBA280400C08975F8895DF4578BF93BF2740881FE050600C0"),
-        ]
+        # 32-bit x86 ImgpFilterValidationFailure variants across Windows 8.0 - 11 x86:
+        #   - Windows 8.1 - 11 x86: __fastcall with 1 stack arg -> xor eax, eax; ret 4 (31 C0 C2 04 00)
+        #   - Windows 8.0 x86:      __stdcall with 2 stack args -> xor eax, eax; ret 8 (31 C0 C2 08 00)
         prologue_orig = bytes.fromhex("8BFF558BEC")
-        prologue_patched = bytes.fromhex("31C0C20400")
+        ret4_patch = bytes.fromhex("31C0C20400")
+        ret8_patch = bytes.fromhex("31C0C20800")
+
+        ci_variants = [
+            # Windows 10 1803 - 22H2 / 21390 / 22000
+            (
+                bytes.fromhex("515153568BF2894DFC5733FF8BDE81FE280400C0"),
+                ret4_patch,
+                "ImgpFilterValidationFailure (Win10 1803+)",
+            ),
+            # Windows 10 1709
+            (
+                bytes.fromhex("515153568BF233DBBA280400C08975FC578BF93BF2740881FE050600C0"),
+                ret4_patch,
+                "ImgpFilterValidationFailure (Win10 1709)",
+            ),
+            # Windows 10 1507 - 1703
+            (
+                bytes.fromhex("83EC5053568BF233DBBA280400C08975F8895DF4578BF93BF2740881FE050600C0"),
+                ret4_patch,
+                "ImgpFilterValidationFailure (Win10 1507-1703)",
+            ),
+            # Windows 8.1
+            (
+                bytes.fromhex("83EC5053568BF233DB8975F4895DF8578BF981FE280400C07525F6450820741F"),
+                ret4_patch,
+                "ImgpFilterValidationFailure (Win8.1)",
+            ),
+            # Windows 8.0
+            (
+                bytes.fromhex("83EC4853568B750833DB895DFC81FE280400C07525F6450C20741F"),
+                ret8_patch,
+                "ImgpFilterValidationFailure (Win8.0)",
+            ),
+        ]
 
         ci_found = False
-        for tail in ci_tails:
+        for tail, prologue_patched, desc in ci_variants:
             filter_idx = data.find(prologue_orig + tail)
             if filter_idx != -1:
                 data[filter_idx : filter_idx + 5] = prologue_patched
                 report["ci_filter_patched"] = True
                 ci_found = True
                 print(
-                    f"[+] Patched ImgpFilterValidationFailure at offset 0x{filter_idx:X} (31 C0 C2 04 00 -> force STATUS_SUCCESS)."
+                    f"[+] Patched {desc} at offset 0x{filter_idx:X} ({prologue_patched.hex(' ').upper()} -> force STATUS_SUCCESS)."
                 )
                 break
             if data.find(prologue_patched + tail) != -1:
                 report["ci_filter_already_patched"] = True
                 ci_found = True
-                print("[*] Notice: ImgpFilterValidationFailure is already patched.")
+                print(f"[*] Notice: {desc} is already patched.")
                 break
+
+        if not ci_found:
+            # Fallback for Windows 8.0 / 8.1 servicing variants: ImgpValidateImageHash
+            # (from W8CPUFeaturePatch: 5 stack args -> ret 0x14 on Win8.0, 6 stack args -> ret 0x18 on Win8.1)
+            w8_hash_fallbacks = [
+                (
+                    re.compile(
+                        rb"(\x8B\xFF\x55\x8B\xEC)\x81\xEC\xD8\x00\x00\x00\x53\x56\x57\x8B\xF0\xE8.{4}",
+                        re.DOTALL,
+                    ),
+                    re.compile(
+                        rb"\x33\xC0\xC2\x14\x00\x81\xEC\xD8\x00\x00\x00\x53\x56\x57\x8B\xF0\xE8.{4}",
+                        re.DOTALL,
+                    ),
+                    bytes.fromhex("33C0C21400"),
+                    "ImgpValidateImageHash (Win8.0 fallback)",
+                ),
+                (
+                    re.compile(
+                        rb"(\x8B\xFF\x55\x8B\xEC)\x81\xEC\xDC\x00\x00\x00\x53\x33\xC0\x89\x55\xF0\x56"
+                        rb"\x8A\xF8\x89\x4D\xF8\x8A\xD8\x89\x45\xF4\x57\x88\x7D\xFF\x88\x5D\xFE\xE8.{4}",
+                        re.DOTALL,
+                    ),
+                    re.compile(
+                        rb"\x33\xC0\xC2\x18\x00\x81\xEC\xDC\x00\x00\x00\x53\x33\xC0\x89\x55\xF0\x56"
+                        rb"\x8A\xF8\x89\x4D\xF8\x8A\xD8\x89\x45\xF4\x57\x88\x7D\xFF\x88\x5D\xFE\xE8.{4}",
+                        re.DOTALL,
+                    ),
+                    bytes.fromhex("33C0C21800"),
+                    "ImgpValidateImageHash (Win8.1 fallback)",
+                ),
+            ]
+            for pat_orig, pat_done, patch_bytes, desc in w8_hash_fallbacks:
+                ms = list(pat_orig.finditer(data))
+                if len(ms) == 1:
+                    s, e = ms[0].span(1)
+                    data[s:e] = patch_bytes
+                    report["ci_filter_patched"] = True
+                    ci_found = True
+                    print(
+                        f"[+] Patched {desc} at offset 0x{s:X} ({patch_bytes.hex(' ').upper()} -> force STATUS_SUCCESS)."
+                    )
+                    break
+                elif pat_done.search(data):
+                    report["ci_filter_already_patched"] = True
+                    ci_found = True
+                    print(f"[*] Notice: {desc} is already patched.")
+                    break
 
         if not ci_found:
             print(

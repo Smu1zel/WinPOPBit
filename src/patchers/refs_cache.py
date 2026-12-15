@@ -103,7 +103,7 @@ def patch_refs_cache_bytes(data: bytearray, force_default_cache_line: bool = Tru
 
         if not matched:
             print(
-                "[*] Notice: refs.sys RelationCache query pattern not present in this build (Windows 10 1507-1709)."
+                "[*] Notice: refs.sys RelationCache query pattern not present in this build (Windows 8.0 - 10 1709)."
             )
 
     return data, report

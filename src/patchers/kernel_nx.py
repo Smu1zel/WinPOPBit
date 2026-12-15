@@ -27,8 +27,15 @@ def patch_kernel_nx_bytes(
         # Signature:
         #   - Windows 10 1511-22H2: mov ecx, 0x20013cb6; and eax, ecx; cmp eax, ecx
         #   - Windows 10 1507:      mov ecx, 0x200138b6; and eax/esi, ecx; cmp eax/esi, ecx
-        pattern_0x20 = re.compile(rb"\xb9\xb6[\x3c\x38]\x01\x20\x23[\xc1\xf1]\x3b[\xc1\xf1]")
-        pattern_0x00 = re.compile(rb"\xb9\xb6[\x3c\x38]\x01\x00\x23[\xc1\xf1]\x3b[\xc1\xf1]")
+        #   - Windows 8.0 / 8.1:    mov edx, 0x200138b6; and eax/ecx, edx; cmp eax/ecx, edx
+        pattern_0x20 = re.compile(
+            rb"(?:\xb9\xb6[\x3c\x38]\x01\x20\x23[\xc1\xf1]\x3b[\xc1\xf1]"
+            rb"|\xba\xb6\x38\x01\x20\x23[\xc2\xca]\x3b[\xc2\xca])"
+        )
+        pattern_0x00 = re.compile(
+            rb"(?:\xb9\xb6[\x3c\x38]\x01\x00\x23[\xc1\xf1]\x3b[\xc1\xf1]"
+            rb"|\xba\xb6\x38\x01\x00\x23[\xc2\xca]\x3b[\xc2\xca])"
+        )
 
         matches = list(pattern_0x20.finditer(data))
         if matches:
@@ -83,7 +90,7 @@ def patch_kernel_nx_bytes(
         elif data.find(sig_table_clear) != -1:
             report["pte_mask_cleared"] = True
             print(
-                "[*] Notice: MmProtectToPteMask already has bit 63 clear on disk (Windows 10 1507-1607 or already patched)."
+                "[*] Notice: MmProtectToPteMask already has bit 63 clear on disk (Windows 8.0 - 10 1607 or already patched)."
             )
             # Windows 10 1507-1607 initializes MmProtectToPteMask bit 63 dynamically in INIT via:
             #   mov eax, [ecx*8 + table_va]

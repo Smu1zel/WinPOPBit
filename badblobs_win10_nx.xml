@@ -3,7 +3,7 @@
     <!-- Windows NT Kernel: In-place NX (No-Execute) requirement bypass patch -->
     <Blob id="ntoskrnl" action="patch" patcher="kernel_nx" enabled="true">
         <Target>Windows/System32/ntoskrnl.exe</Target>
-        <Description>Windows 10's x86 NT Kernel (Bypasses NX / No-Execute bit requirement)</Description>
+        <Description>Windows 8 / 8.1 / 10 x86 NT Kernel (Bypasses NX / No-Execute bit requirement)</Description>
         <Options>
             <!-- Bypasses KF_NX (0x20000000) check in KiInitializeProcessor -->
             <Option name="patch_nx" value="true" />
