@@ -60,6 +60,280 @@ class UnifiedArgumentParser(argparse.ArgumentParser):
         return base_help
 
 
+# =============================================================================
+# Interactive menu
+# =============================================================================
+
+# Build profiles offered by the interactive menu: (label, XML file, notes)
+BUILD_PROFILES = [
+    (
+        "Windows 11 24H2+  -  SSE4.2 bypass (AMD Phenom II / Athlon II / K10)",
+        "badblobs.xml",
+        "Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\\.",
+    ),
+    (
+        "Windows 11 24H2+  -  VIA U3xxx (CPUs that have SSE4.1)",
+        "badblobs_via_u3xxx.xml",
+        "SSE4.1 is present, so no replacement DLLs are needed.",
+    ),
+    (
+        "Windows 10 / 8.1 / 8 x86  -  NX bypass (Pentium 4, Pentium M, Athlon XP...)",
+        "badblobs_win10_nx.xml",
+        "After install you may need 'nx AlwaysOff' and 'nointegritychecks Yes' in the BCD.",
+    ),
+]
+
+# Standalone patchers: (group, registry name, target file(s), description)
+PATCHER_CATALOG = [
+    ("Windows 11 (SSE4.2)", "kernel_sse42", "ntoskrnl.exe",
+     "Make the SSE4.2 CPUID requirement optional"),
+    ("Windows 11 (SSE4.2)", "winload", "winload.exe / winload.efi",
+     "Accept patched kernel; keep nointegritychecks/testsigning"),
+    ("Windows 11 (SSE4.2)", "provtool_exit", "provtool.exe",
+     "Skip provtool (avoids ntdll SSE4.2 CRC32 crash)"),
+    ("Windows 11 (SSE4.2)", "win11_hwreqchk", "hwreqchk.dll",
+     "Setup: pass all CPU/TPM/RAM/disk requirement checks"),
+    ("Windows 11 (SSE4.2)", "win11_setupcompat", "setupcompat.dll",
+     "Modern Setup UI / upgrades: TPM, Secure Boot, CPU, UEFI"),
+    ("Windows 11 (SSE4.2)", "win11_winsetup", "winsetup.dll",
+     "Legacy Setup UI: RAM, CPU, Secure Boot, TPM"),
+    ("Windows 11 (SSE4.2)", "win11_appraiserres", "appraiserres.dll",
+     "Upgrade appraiser: disable requirement block rules"),
+    ("Windows 10 (NX)", "kernel_nx", "ntoskrnl.exe (x86)",
+     "Boot without the NX bit"),
+    ("Windows 10 (NX)", "winload_nx", "winload.exe / winload.efi (x86)",
+     "Disable NX initialization in the boot loader"),
+    ("Windows 10 (NX)", "hal_nx", "hal.dll / halmacpi.dll",
+     "Strip PTE bit 63 and AP NXE setup"),
+    ("Windows 10 (NX)", "winload_pae", "winload.exe / winload.efi (x86)",
+     "Force PAE (Pentium M Banias)"),
+    ("Windows 10 (NX)", "setup_nx", "appraiser.dll / appraiserwc.dll",
+     "Bypass NX check for in-place upgrades"),
+    ("Windows 10 (NX)", "refs_cache", "refs.sys",
+     "Fallback cache line size (CPUID max leaf < 4)"),
+    ("Windows 8 / 8.1", "win8_wica", "wica.dll (x86)",
+     "Upgrade advisor: bypass hardware compatibility blocks"),
+    ("Windows 8 / 8.1", "win8_winsetup", "winsetup.dll (x86)",
+     "Bypass Setup minimum RAM check"),
+    ("Shared", "setupplatform_bcd", "setupplatform.dll/.exe, winsetup.dll ...",
+     "Inject nointegritychecks into BCD during upgrades"),
+    ("Shared", "early_bugcheck", "ntoskrnl.exe + winload (patch both)",
+     "Restore the early boot bugcheck screen"),
+]
+
+RULE = "=" * 78
+THIN = "-" * 78
+
+
+def _pause():
+    try:
+        input("\nPress Enter to continue...")
+    except EOFError:
+        pass
+
+
+def _ask(prompt, default=None):
+    """Prompts for a value. Returns None when the user types 'b' (back)."""
+    suffix = f" [{default}]" if default is not None else ""
+    value = input(f"{prompt}{suffix}: ").strip()
+    if value.lower() in ("b", "back"):
+        return None
+    if not value and default is not None:
+        return default
+    return value
+
+
+def _ask_path(prompt, must_exist=True, allow_dir=False):
+    """Prompts for a path, re-asking until it exists. Returns None to go back."""
+    while True:
+        value = _ask(prompt)
+        if value is None:
+            return None
+        value = value.strip('"')
+        if not value:
+            continue
+        if not must_exist:
+            return value
+        if os.path.isfile(value) or (allow_dir and os.path.isdir(value)):
+            return value
+        print(f"    [-] Not found: {value}  (type 'b' to go back)")
+
+
+def _ask_yes_no(prompt, default=False):
+    value = _ask(prompt + (" (Y/n)" if default else " (y/N)"))
+    if value is None or value == "":
+        return default
+    return value.lower().startswith("y")
+
+
+def _print_header():
+    print()
+    print(RULE)
+    print("  WinPOPBit - Unsupported CPU patcher for Windows 11 (SSE4.2) and")
+    print("              Windows 10 / 8.x (NX)")
+    print(RULE)
+
+
+def _menu_build():
+    print()
+    print(THIN)
+    print("  BUILD A PATCHED ISO  -  choose a target profile")
+    print(THIN)
+    for n, (label, xml, _) in enumerate(BUILD_PROFILES, 1):
+        print(f"  {n}. {label}")
+        print(f"       profile: {xml}")
+    custom_n = len(BUILD_PROFILES) + 1
+    print(f"  {custom_n}. Custom XML profile...")
+    print("  B. Back")
+
+    choice = _ask(f"\nSelect a profile [1-{custom_n}]")
+    if choice is None:
+        return None
+    if choice.isdigit() and 1 <= int(choice) <= len(BUILD_PROFILES):
+        _, xml, notes = BUILD_PROFILES[int(choice) - 1]
+        if not os.path.exists(xml):
+            xml = os.path.join(get_app_dir(), xml)
+        if not os.path.exists(xml):
+            print(f"  [-] Profile not found: {xml}")
+            return None
+        print(f"\n  [i] {notes}")
+    elif choice == str(custom_n):
+        xml = _ask_path("Path to custom badblobs XML")
+        if xml is None:
+            return None
+    else:
+        print("  [-] Invalid selection.")
+        return None
+
+    print()
+    iso = _ask_path("Source ISO (or extracted setup folder)", allow_dir=True)
+    if iso is None:
+        return None
+    output = _ask("Output ISO", default="patched_install.iso")
+    if output is None:
+        return None
+    output = output.strip('"')
+
+    print("\n  Edition index: a number (e.g. 6 = Pro on retail Win11 ISOs),")
+    print("  'all' for every edition, or 'none' to patch boot.wim (Setup) only.")
+    index = _ask("Edition index", default="1")
+    if index is None:
+        return None
+
+    clean = _ask_yes_no("Force a clean re-extraction of the ISO?", default=False)
+
+    args = ["build", "-c", xml, "-i", iso, "-o", output, "--index", index]
+    if clean:
+        args.append("--clean")
+
+    print()
+    print(THIN)
+    print("  Equivalent command:")
+    prog = os.path.basename(sys.argv[0]) or "winpopbit.py"
+    if not getattr(sys, "frozen", False):
+        prog = "python " + prog
+    print(f"  {prog} " + " ".join(f'"{a}"' if " " in a else a for a in args))
+    print(THIN)
+    if not _ask_yes_no("Start the build now?", default=True):
+        return None
+    return args
+
+
+def _menu_patch():
+    catalog = list(PATCHER_CATALOG)
+    known = {name for _, name, _, _ in catalog}
+    for name in PATCHER_REGISTRY:
+        if name not in known:
+            catalog.append(("Other", name, "-", "(no description)"))
+
+    print()
+    print(THIN)
+    print("  PATCH A SINGLE BINARY")
+    print(THIN)
+    group = None
+    for n, (grp, name, target, desc) in enumerate(catalog, 1):
+        if grp != group:
+            group = grp
+            print(f"\n  [ {grp} ]")
+        print(f"  {n:>2}. {name:<19} {target}")
+        print(f"      {'':<19} {desc}")
+    print("\n   B. Back")
+
+    choice = _ask(f"\nSelect a patcher [1-{len(catalog)}]")
+    if choice is None:
+        return None
+    if not (choice.isdigit() and 1 <= int(choice) <= len(catalog)):
+        print("  [-] Invalid selection.")
+        return None
+    _, name, target, _ = catalog[int(choice) - 1]
+
+    print()
+    src = _ask_path(f"Input file ({target})")
+    if src is None:
+        return None
+    root, ext = os.path.splitext(src)
+    out = _ask("Output file ('-' to overwrite input)", default=f"{root}_patched{ext}")
+    if out is None:
+        return None
+    out = out.strip('"')
+
+    args = ["patch", name, "-i", src]
+    if out != "-":
+        args += ["-o", out]
+
+    opts = _ask("Extra options as KEY=VALUE, space separated (blank for none)", default="")
+    if opts is None:
+        return None
+    for opt in opts.split():
+        args += ["-O", opt]
+    return args
+
+
+def _show_cli_help(parser):
+    print()
+    parser.print_help()
+    _pause()
+
+
+def interactive_menu(parser):
+    """Shows the interactive main menu. Returns argv for argparse, or None to exit."""
+    try:
+        return _interactive_menu_loop(parser)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+
+
+def _interactive_menu_loop(parser):
+    while True:
+        _print_header()
+        print("  1. Build a patched ISO      Windows 11 / Windows 10 / VIA profiles")
+        print("  2. Patch a single binary    ntoskrnl, winload, hal, Setup DLLs, ...")
+        print("  3. Command-line reference   all options and examples")
+        print("  4. Exit")
+        print(THIN)
+        print("  Tip: type 'b' at any prompt to return to this menu.")
+
+        choice = _ask("\nSelect an option [1-4]")
+        if choice is None:
+            continue
+        if choice == "1":
+            args = _menu_build()
+        elif choice == "2":
+            args = _menu_patch()
+        elif choice == "3":
+            _show_cli_help(parser)
+            continue
+        elif choice in ("4", "q", "exit", "quit"):
+            return None
+        else:
+            print("  [-] Invalid selection.")
+            continue
+
+        if args:
+            return args
+
+
 def main():
     parser = UnifiedArgumentParser(
         prog="winpopbit.py",
@@ -224,43 +498,12 @@ COMMON USAGE EXAMPLES:
         help="Exit immediately after a successful build without waiting for a keypress",
     )
 
-    # Interactive prompt fallback when run with no arguments or double-clicked
+    # Interactive menu when run with no arguments or double-clicked
     custom_args = None
-    if len(sys.argv) == 1:
-        print("=" * 70)
-        print(
-            "WinPOPBit - The Windows 11 SSE4.2 and Windows 10 NX Requirements Patcher"
-        )
-        print("=" * 70)
-        print(
-            "[!] This flow has not been updated for Windows 10 patching just yet; use manual commands."
-        )
-        print("=" * 70)
-        print("1. Build Patched ISO (Automated)")
-        print("2. Patch standalone ntoskrnl.exe")
-        print("3. Exit")
-        choice = input("\nSelect an option [1-3]: ").strip()
-
-        if choice == "1":
-            iso_input = input("Enter path to Windows 11 ISO: ").strip().strip('"')
-            if not iso_input or not os.path.exists(iso_input):
-                print("[-] Error: ISO file not found.")
-                sys.exit(1)
-
-            idx_input = input(
-                "Enter OS Index to patch (e.g. 6 for Pro, 'all' for all editions, or 'none' for boot.wim only) [default: 1]: "
-            ).strip()
-            if not idx_input:
-                idx_input = "1"
-
-            custom_args = ["build", "-i", iso_input, "--index", idx_input]
-        elif choice == "2":
-            k_input = input("Enter path to ntoskrnl.exe: ").strip().strip('"')
-            if not k_input or not os.path.exists(k_input):
-                print("[-] Error: Kernel file not found.")
-                sys.exit(1)
-            custom_args = ["patch", "kernel_sse42", "-i", k_input]
-        else:
+    interactive = len(sys.argv) == 1
+    if interactive:
+        custom_args = interactive_menu(parser)
+        if custom_args is None:
             sys.exit(0)
 
     args = parser.parse_args(custom_args)
@@ -308,6 +551,10 @@ COMMON USAGE EXAMPLES:
 
         handler = PATCHER_REGISTRY[args.patcher]
         success = handler(args.input, out_file, **options)
+        if interactive:
+            print()
+            print("[+] Patch complete." if success else "[-] Patch failed.")
+            _pause()
         sys.exit(0 if success else 1)
 
     # -------------------------------------------------------------------------
