@@ -77,7 +77,7 @@ BUILD_PROFILES = [
         "SSE4.1 is present, so no replacement DLLs are needed.",
     ),
     (
-        "Windows 10 / 8.1 / 8 x86  -  NX bypass (Pentium 4, Pentium M, Athlon XP...)",
+        "Windows 10 / 8.1 / 8 x86  -  NX bypass (Pentium 4, Pentium M...)",
         "badblobs_win10_nx.xml",
         "After install you may need 'nx AlwaysOff' and 'nointegritychecks Yes' in the BCD.",
     ),
