@@ -2,7 +2,7 @@
  * Clean-room MIT-licensed implementation of api-ms-win-core-path-l1-1-0.dll
  * for running Python 3.11 (and other PathCch* consumers) on Windows 7 SP1.
  *
- * Copyright (c) WinPOPBit Contributors
+ * Copyright (c) 2026 Lynden Lewis
  * Licensed under the MIT License (see LICENSE in repository root).
  *
  * On Windows 8 / 10 / 11, the OS ApiSetSchema redirects imports of
