@@ -2,7 +2,7 @@
 WinPOPBit Core Library
 """
 
-from .database import BlobDatabase, BlobItem
+from .core.profile import Profile, discover_profiles, load_profile
 from .wim import WimMountSession
 from .iso import build_iso
 from .patchers import PATCHER_REGISTRY

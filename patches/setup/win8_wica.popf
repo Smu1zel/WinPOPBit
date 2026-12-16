@@ -1,0 +1,152 @@
+popf_version      = 1
+id                = "setup.win8_wica"
+legacy_name       = "win8_wica"
+title             = "Windows 8 / 8.1 Compatibility Advisor (x86) — Hardware Block Bypasses"
+summary           = "Converts HardBlock (3) to NoBlock (0) across NX, SSE2, CX16, LAHF/SAHF, PrefetchW, RAM, CPU, and Display checks in wica.dll."
+group             = "Windows 8 / 8.1"
+arch              = "x86"
+require_any_match = true
+strict_checksum   = false
+targets           = ["sources/wica.dll"]
+
+# ---------------------------------------------------------------------------
+# 1. IsProcessorFeaturePresent-based checks (SSE2 / CompareExchange128)
+# ---------------------------------------------------------------------------
+
+[patch.sse2_check]
+title        = "Bypass SSESupportItem (SSE2) HardBlock"
+enabled      = true
+required     = false
+applies      = "Windows 8.0 & Windows 8.1 x86"
+why          = "Disables SSE2 HardBlock after IsProcessorFeaturePresent(0x0A) in SSESupportItem::DetermineCompatibilityStatus."
+match        = "first"
+variant_mode = "first"
+
+[[patch.sse2_check.variant]]
+label = "Win8.1 SSESupportItem(SSE2): HardBlock 3 -> 0"
+find = """
+  6A 0A                             # push 0x0A (PF_XMMI64_INSTRUCTIONS_AVAILABLE)
+  ..[0..4]
+  FF 15 $IAT(IsProcessorFeaturePresent)
+  85 C0 75 09                       # test eax, eax; jnz +9
+  C7 46 20 @blk[ 03 ] 00 00 00      # mov dword ptr [esi+0x20], 3 -> 0
+"""
+write.blk = "00"
+
+[[patch.sse2_check.variant]]
+label = "Win8.0 SSESupportItem(SSE2): jnz +0xB -> jmp +0xB"
+find = """
+  6A 0A 8B F1
+  FF 15 $IAT(IsProcessorFeaturePresent)
+  85 C0
+  @jcc[ 75 ] 0B                     # jnz +0xB -> jmp +0xB
+  6A 03 58 89 46 14 89 46 1C
+"""
+write.jcc = "EB"
+
+[patch.cx16_check]
+title    = "Bypass CompareExchange128Item (CMPXCHG16B) HardBlock"
+enabled  = true
+required = false
+applies  = "Windows 8.1 x86"
+why      = "Disables CMPXCHG16B HardBlock after IsProcessorFeaturePresent(0x0E)."
+match    = "first"
+find = """
+  6A 0E                             # push 0x0E (PF_COMPARE_EXCHANGE128)
+  ..[0..4]
+  FF 15 $IAT(IsProcessorFeaturePresent)
+  85 C0 75 09
+  C7 46 20 @blk[ 03 ] 00 00 00      # mov dword ptr [esi+0x20], 3 -> 0
+"""
+write.blk = "00"
+
+# ---------------------------------------------------------------------------
+# 2. String-Anchored DetermineCompatibilityStatus Methods (Win8.1 & Win8.0)
+# ---------------------------------------------------------------------------
+
+[patch.nx_support]
+title    = "Bypass NXSupportItem HardBlock & skip NxDriver fallback"
+enabled  = true
+required = false
+applies  = "Windows 8.1 x86"
+why      = "Changes NXSupportItem HardBlock (3 -> 0) and turns `test eax, eax` into `xor eax, eax` so NxDriver is never loaded."
+match    = "first"
+anchor.string_xref = { text = "WICA::NXSupportItem::DetermineCompatibilityStatus", encoding = "ascii", scope = "func_body" }
+find = """
+  C7 46 20 @blk[ 03 ] 00 00 00      # mov dword ptr [esi+0x20], 3 -> 0
+  EB 03 89 5E 20
+  @tst[ 85 C0 ]                     # test eax, eax -> xor eax, eax (skip NxDriver)
+  0F 89
+"""
+write.blk = "00"
+write.tst = "33 C0"
+
+[patch.lahf_sahf]
+title    = "Bypass LahfSahfItem HardBlock"
+enabled  = true
+required = false
+applies  = "Windows 8.1 x86"
+why      = "Converts HardBlock (3) to NoBlock (0) inside WICA::LahfSahfItem::DetermineCompatibilityStatus."
+match    = "all"
+anchor.string_xref = { text = "WICA::LahfSahfItem::DetermineCompatibilityStatus", encoding = "ascii", scope = "func_body" }
+find     = "C7 [40..47] 20 @blk[ 03 ] 00 00 00"
+write.blk = "00"
+
+[patch.prefetchw]
+title    = "Bypass PrefetchWItem HardBlock"
+enabled  = true
+required = false
+applies  = "Windows 8.1 x86"
+why      = "Converts HardBlock (3) to NoBlock (0) inside WICA::PrefetchWItem::DetermineCompatibilityStatus."
+match    = "all"
+anchor.string_xref = { text = "WICA::PrefetchWItem::DetermineCompatibilityStatus", encoding = "ascii", scope = "func_body" }
+find     = "C7 [40..47] 20 @blk[ 03 ] 00 00 00"
+write.blk = "00"
+
+[patch.processor]
+title    = "Bypass ProcessorItem (CPU speed / PAE) HardBlock"
+enabled  = true
+required = false
+applies  = "Windows 8.1 x86"
+why      = "Converts HardBlock (3) to NoBlock (0) inside WICA::ProcessorItem::DetermineCompatibilityStatus."
+match    = "all"
+anchor.string_xref = { text = "WICA::ProcessorItem::DetermineCompatibilityStatus", encoding = "ascii", scope = "func_body" }
+find     = "C7 [40..47] 20 @blk[ 03 ] 00 00 00"
+write.blk = "00"
+
+[patch.hardware]
+title        = "Bypass HardwareItem (RAM & CPU speed) HardBlocks"
+enabled      = true
+required     = false
+applies      = "Windows 8.0 & Windows 8.1 x86"
+why          = "Converts HardBlock (3) to NoBlock (0) inside WICA::HardwareItem::DetermineCompatibilityStatus."
+match        = "all"
+variant_mode = "all"
+anchor.string_xref = { text = "WICA::HardwareItem::DetermineCompatibilityStatus", encoding = "ascii", scope = "func_body" }
+
+[[patch.hardware.variant]]
+label     = "Win8.1 HardwareItem (mov [reg+0x20], 3 -> 0)"
+find      = "C7 [40..47] 20 @blk[ 03 ] 00 00 00"
+write.blk = "00"
+
+[[patch.hardware.variant]]
+label     = "Win8.0 HardwareItem Pattern A (push 3; pop eax; mov [esi+14/1C], eax)"
+find      = "6A @blk[ 03 ] 58 89 46 14 89 46 1C"
+write.blk = "00"
+
+[[patch.hardware.variant]]
+label     = "Win8.0 HardwareItem Pattern B (mov [esi+0x1C], 3 -> 0)"
+find      = "C7 46 1C @blk[ 03 ] 00 00 00"
+write.blk = "00"
+
+[patch.display]
+title    = "Bypass DisplayItem (1024x768 resolution) HardBlock"
+option   = "bypass_display"
+enabled  = true
+required = false
+applies  = "Windows 8.1 x86"
+why      = "Converts DisplayItem HardBlock (3) to NoBlock (0) so upgrades can run on lower-resolution displays."
+match    = "all"
+anchor.string_xref = { text = "WICA::DisplayItem::DetermineCompatibilityStatus", encoding = "ascii", scope = "func_body" }
+find     = "C7 [40..47] 20 @blk[ 03 ] 00 00 00"
+write.blk = "00"

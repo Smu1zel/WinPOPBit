@@ -1,0 +1,131 @@
+popf_version      = 1
+id                = "setup.win11_hwreqchk"
+legacy_name       = "win11_hwreqchk"
+title             = "Windows 11 Hardware Requirement Check (x64) — Full Bypass & SysInfo Sanitizer"
+summary           = "Stubs EvaluateHardwareRequirement*/CheckHardwareRequirement and hooks GetHardwareRequirementSystemInfo/V3 to report compliant hardware."
+group             = "Windows 11 (SSE4.2)"
+arch              = "x64"
+require_any_match = true
+strict_checksum   = false
+targets           = ["sources/hwreqchk.dll"]
+
+[patch.eval_hwreq_v1]
+title    = "Stub EvaluateHardwareRequirement -> *rdx = 1, S_OK"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2 - 26300+"
+why = """
+EvaluateHardwareRequirement(rcx=req, rdx=BOOL* isMet, r8=outResultsPtr*, r9=outCountU32*, [rsp+0x28]=flags).
+Zeroes *r8 and *r9 if non-NULL, sets *rdx = 1 (TRUE), and returns S_OK (0).
+"""
+anchor.export = "EvaluateHardwareRequirement"
+stub = """
+  4D 85 C0 74 07                    # test r8, r8; jz +7
+  49 C7 00 00 00 00 00              # mov qword ptr [r8], 0
+  4D 85 C9 74 07                    # test r9, r9; jz +7
+  41 C7 01 00 00 00 00              # mov dword ptr [r9], 0
+  48 85 D2 75 06                    # test rdx, rdx; jnz +6
+  B8 57 00 07 80 C3                 # mov eax, E_INVALIDARG; ret
+  C7 02 01 00 00 00                 # mov dword ptr [rdx], 1
+  33 C0 C3                          # xor eax, eax (S_OK); ret
+"""
+
+[patch.eval_hwreq_v2]
+title    = "Stub EvaluateHardwareRequirementV2 -> *rdx = 1, S_OK"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2 - 26300+"
+why      = "Same ABI as EvaluateHardwareRequirement; sets *rdx = 1 (TRUE) and returns S_OK."
+anchor.export = "EvaluateHardwareRequirementV2"
+stub = """
+  4D 85 C0 74 07 49 C7 00 00 00 00 00
+  4D 85 C9 74 07 41 C7 01 00 00 00 00
+  48 85 D2 75 06 B8 57 00 07 80 C3
+  C7 02 01 00 00 00 33 C0 C3
+"""
+
+[patch.check_hwreq_v2]
+title    = "Stub CheckHardwareRequirement (24H2+ ABI: rdx=BOOL* isMet, r8=PWSTR*)"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2 - 26300+ (when EvaluateHardwareRequirement export exists)"
+why      = "In 24H2+, CheckHardwareRequirement takes (rcx=productName, rdx=BOOL* isMet, r8=PWSTR* outReason)."
+anchor   = { export = "CheckHardwareRequirement", require_export = "EvaluateHardwareRequirement" }
+stub = """
+  4D 85 C0 74 07                    # test r8, r8; jz +7
+  49 C7 00 00 00 00 00              # mov qword ptr [r8], 0
+  48 85 D2 75 06                    # test rdx, rdx; jnz +6
+  B8 57 00 07 80 C3                 # mov eax, E_INVALIDARG; ret
+  C7 02 01 00 00 00                 # mov dword ptr [rdx], 1
+  33 C0 C3                          # xor eax, eax (S_OK); ret
+"""
+
+[patch.check_hwreq_v1]
+title    = "Stub CheckHardwareRequirement (22H2-23H2 ABI: r8=PWSTR* outResult, S_OK)"
+enabled  = true
+required = false
+applies  = "Windows 11 22H2 - 23H2 (when EvaluateHardwareRequirement export is absent)"
+why      = "In 22H2-23H2, CheckHardwareRequirement takes (rcx=reqName, rdx=const OPT*, r8=PWSTR* outResult) and returns S_OK for met."
+anchor   = { export = "CheckHardwareRequirement", forbid_export = "EvaluateHardwareRequirement" }
+stub = """
+  4D 85 C0 74 07                    # test r8, r8; jz +7
+  49 C7 00 00 00 00 00              # mov qword ptr [r8], 0
+  33 C0 C3                          # xor eax, eax (S_OK); ret
+"""
+
+[patch.sanitize_sysinfo]
+title    = "Hook GetHardwareRequirementSystemInfo / V3 CopyToUserStruct calls"
+option   = "sanitize_sysinfo"
+enabled  = true
+required = false
+source   = "patches/asm/hwreqchk_v1_wrapper.s, patches/asm/hwreqchk_v3_wrapper.s"
+applies  = "Windows 11 24H2 - 26300+"
+why = """
+appraiser.dll and setupcompat.dll also call GetHardwareRequirementSystemInfo / V3
+to inspect raw CPU/TPM/RAM/disk/FMS fields directly. This rule places assembled
+V1 and V3 sanitizer wrappers inside the dead executable tails of the stubbed
+EvaluateHardwareRequirement (+0x30) and EvaluateHardwareRequirementV2 (+0x30)
+functions (requiring zero section slack) and redirects CopyToUserStructV1/V3 calls.
+"""
+op = "hwreqchk_hook_sysinfo"
+
+[patch.sanitize_sysinfo.params]
+stub_size = 44
+call_prefix = """
+  48 8B D7                          # mov rdx, rdi
+  48 8D 4C 24 30                    # lea rcx, [rsp+0x30]
+  E8                                # call CopyToUserStructV1 / V3
+"""
+# @popf-asm: patches/asm/hwreqchk_v1_wrapper.s arch=64 key=v1_payload fixups=true fixups_key=v1_fixups exports=true exports_key=v1_exports
+# BEGIN GENERATED
+v1_payload = """
+  53 48 83 EC 20 48 89 D3 E8 00 00 00 00 B8 01 00
+  00 00 89 03 89 43 04 89 43 08 89 43 0C 89 43 10
+  89 43 18 83 7B 1C 02 73 07 C7 43 1C 02 00 00 00
+  81 7B 20 00 20 00 00 73 07 C7 43 20 00 20 00 00
+  81 7B 24 00 00 02 00 73 07 C7 43 24 00 00 02 00
+  81 7B 28 60 09 00 00 73 07 C7 43 28 60 09 00 00
+  83 7B 2C 04 73 07 C7 43 2C 04 00 00 00 C7 43 30
+  06 00 00 00 C7 43 34 9E 00 00 00 C7 43 38 0A 00
+  00 00 C7 43 40 02 00 00 00 31 C0 48 83 C4 20 5B
+  C3
+"""
+v1_fixups = [
+  { offset = 0x9, kind = "rel32", target = "@orig_copy_v1" },
+]
+v1_exports = { sanitize_body = 0xD }
+# END GENERATED
+# @popf-asm: patches/asm/hwreqchk_v3_wrapper.s arch=64 key=v3_payload fixups=true fixups_key=v3_fixups
+# BEGIN GENERATED
+v3_payload = """
+  53 48 83 EC 20 48 89 D3 E8 00 00 00 00 B8 01 00
+  00 00 89 83 54 04 00 00 89 83 58 04 00 00 89 83
+  5C 04 00 00 89 83 60 04 00 00 89 83 64 04 00 00
+  89 83 68 04 00 00 89 83 6C 04 00 00 E9 00 00 00
+  00
+"""
+v3_fixups = [
+  { offset = 0x9, kind = "rel32", target = "@orig_copy_v3" },
+  { offset = 0x3D, kind = "rel32", target = "@v1_sanitize_body" },
+]
+# END GENERATED

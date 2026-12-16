@@ -1,7 +1,7 @@
 import shlex
 import subprocess
 
-from .database import DEFAULT_BCD_COMMANDS
+from .core.profile import DEFAULT_BCD_COMMANDS
 from .utils import is_windows8_or_newer
 
 # bcdedit operations whose second token is the target entry identifier.
@@ -47,7 +47,7 @@ def _win7_compat_tokens(tokens: list) -> list:
 
 
 def _command_tokens(item) -> list:
-    """Turns a badblobs <Command> string (or token list) into bcdedit arguments."""
+    """Turns a profile `[bcd]` command string (or token list) into bcdedit arguments."""
     if isinstance(item, (list, tuple)):
         tokens = list(item)
     else:
@@ -81,7 +81,7 @@ def _run_bcdedit(store: str, tokens: list) -> str:
 
 def apply_bcd_commands(store: str, bcd_commands: list = None, template: bool = False):
     """
-    Applies badblobs.xml <Bcd> commands (or the defaults) to a BCD store.
+    Applies `.profile` `[bcd]` commands (or the defaults) to a BCD store.
 
     template=True is for an offline Windows\\System32\\config\\BCD-Template. That store
     has no {default} entry, so {default} commands do nothing there and are skipped

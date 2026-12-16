@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install MinGW-w64 binutils and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-mingw-w64-x86-64
+          python -m pip install --upgrade pip
+          python -m pip install pefile
+
+      - name: Lint all .popf patch specifications (C99 subset & byte patterns)
+        run: python scripts/popf_lint.py
+
+      - name: Verify all .popf assembly payloads match patches/asm/*.s via GNU as + objcopy
+        run: python scripts/popf_asm.py --check
+
+      - name: Verify auto-generated docs/PATCHES.md is up to date
+        run: python scripts/gen_docs.py --check
+
+      - name: Run unit test suite
+        run: python -m unittest discover -s tests -v

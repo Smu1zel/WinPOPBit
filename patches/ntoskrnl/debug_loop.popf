@@ -1,0 +1,29 @@
+popf_version = 1
+id           = "ntoskrnl.debug_loop"
+title        = "NT Kernel — KeBugCheckEx QEMU GDB Stall Loop"
+summary      = "Stalls KeBugCheckEx with 'jmp $' (EB FE) so QEMU GDB can attach on early bugchecks."
+group        = "Debug"
+arch         = "any"
+targets      = ["Windows/System32/ntoskrnl.exe"]
+
+[patch.kebugcheck_loop]
+title          = "Stall KeBugCheckEx with infinite loop (EB FE)"
+option         = "debug_loop"
+option_aliases = ["enable_debug"]
+enabled        = true
+required       = false
+caveats        = """
+Indirectly disables bugchecks / BSODs by spinning forever in KeBugCheckEx.
+Do NOT enable on real machines — only use when attaching QEMU GDB (see
+debug/qemu_gdb_debugger.py) to inspect live registers and call stacks.
+"""
+why = """
+Overwrites the first 2 bytes of the exported KeBugCheckEx routine with `EB FE`
+(`jmp $`, infinite loop). When an early BugCheck (such as 0x5D UNSUPPORTED_PROCESSOR)
+fires before KD/windbg can attach, the CPU spins cleanly at KeBugCheckEx entry so
+QEMU GDB can inspect guest registers, walk the stack, and read the failing entry.
+"""
+anchor.export = "KeBugCheckEx"
+write = """
+  EB FE    # jmp $  (infinite self-jump)
+"""

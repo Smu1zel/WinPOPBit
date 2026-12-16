@@ -1,0 +1,211 @@
+popf_version = 1
+id           = "hal.nx"
+legacy_name  = "hal_nx"
+title        = "Windows HAL (x86) — NX / PAE Bit 63 & AP Trampoline Bypass"
+summary      = "Strips hardcoded PTE bit 63 writes and makes the AP real-mode trampoline check CPUID before setting EFER.NXE."
+group        = "Windows 10 (NX)"
+arch         = "x86"
+targets      = [
+  "Windows/System32/hal.dll",
+  "Windows/System32/halmacpi.dll",
+]
+
+# ---------------------------------------------------------------------------
+# 1. HalpRemapVirtualAddress64 PTE XD Bit 63 Suppression
+# ---------------------------------------------------------------------------
+
+[patch.remap_xd_primary]
+title    = "NOP primary HalpRemapVirtualAddress64 PTE XD bit 63 write"
+option   = "patch_pte"
+enabled  = true
+required = false
+applies  = "Windows 10 1809 - 22H2 (x86)"
+why = """
+HalpRemapVirtualAddress64 unconditionally ORs bit 63 (0x80000000 in high DWORD)
+into PAE page-table entries (`or esi, 0x80000000`). On CPUs without NX/XD, bit 63
+is a reserved PAE bit and triggers an immediate #PF (RSVD violation).
+"""
+match = "first"
+find = """
+  8D 04 C5 00 00 00 C0              # lea eax, [eax*8 - 0x40000000]
+  @xd[ 81 CE 00 00 00 80 ]          # or esi, 0x80000000 -> NOP
+"""
+nop = ["xd"]
+
+[patch.remap_xd_secondary]
+title        = "NOP secondary HalpRemapVirtualAddress64 PTE XD bit 63 writes"
+option       = "patch_pte"
+enabled      = true
+required     = false
+applies      = "Windows 10 1809 / Cobalt 21390+ (x86)"
+why          = "Suppresses additional HalpRemapVirtualAddress64 high-DWORD bit-63 OR sites introduced in 1809 and Cobalt 21390+."
+match        = "first"
+variant_mode = "all"
+
+[[patch.remap_xd_secondary.variant]]
+label = "Secondary HalpRemapVirtualAddress64 (1809)"
+find = """
+  83 E2 3F                          # and edx, 0x3f
+  83 C9 1B                          # or ecx, 0x1b
+  @xd[ 81 CA 00 00 00 80 ]          # or edx, 0x80000000 -> NOP
+  8D 04 C5 00 00 00 C0              # lea eax, [eax*8 - 0x40000000]
+"""
+nop = ["xd"]
+
+[[patch.remap_xd_secondary.variant]]
+label = "HalpRemapVirtualAddress64 (21390+)"
+find = """
+  83 E1 3F                          # and ecx, 0x3f
+  83 CA 1B                          # or edx, 0x1b
+  @xd[ 81 C9 00 00 00 80 ]          # or ecx, 0x80000000 -> NOP
+  8D 04 C5 00 00 00 C0              # lea eax, [eax*8 - 0x40000000]
+"""
+nop = ["xd"]
+
+[[patch.remap_xd_secondary.variant]]
+label = "Secondary HalpRemapVirtualAddress64 (21390+)"
+find = """
+  8D 04 C5 00 00 00 C0              # lea eax, [eax*8 - 0x40000000]
+  83 CE 1B                          # or esi, 0x1b
+  89 45 10                          # mov [ebp+0x10], eax
+  @xd[ 81 CA 00 00 00 80 ]          # or edx, 0x80000000 -> NOP
+  8B 45 10                          # mov eax, [ebp+0x10]
+  89 30                             # mov [eax], esi
+  89 50 04                          # mov [eax+4], edx
+"""
+nop = ["xd"]
+
+[patch.remap_xd_legacy]
+title        = "Clear legacy HalpRemapVirtualAddress64 0x80000000 immediate"
+option       = "patch_pte"
+enabled      = true
+required     = false
+applies      = "Windows 10 1507 - 1803 (x86)"
+why          = "On 1507-1803, HalpRemapVirtualAddress64 loads 0x80000000 directly via `mov reg, 0x80000000`. Clearing the MSB turns it into 0."
+match        = "first"
+variant_mode = "first"
+
+[[patch.remap_xd_legacy.variant]]
+label = "Legacy HalpRemapVirtualAddress64 (1709-1803)"
+find  = "33 C9 0F AC C7 0C C1 EB 09 BA 00 00 00 @msb[ 80 ]"
+write.msb = "00"
+
+[[patch.remap_xd_legacy.variant]]
+label = "Legacy HalpRemapVirtualAddress64 (1703)"
+find  = "8B EC 51 51 53 56 57 8B D9 BE 00 00 00 @msb[ 80 ] 6A 03 5A 83 CA 18"
+write.msb = "00"
+
+[[patch.remap_xd_legacy.variant]]
+label = "Legacy HalpRemapVirtualAddress64 (1507-1607)"
+find  = "51 8B 45 0C 53 56 57 8B F9 BB 00 00 00 @msb[ 80 ] 8B 4D 10 8B F7 0F AC C8 0C 6A 03"
+write.msb = "00"
+
+# ---------------------------------------------------------------------------
+# 2. HalpMap PTE XD Bit 63 Suppression
+# ---------------------------------------------------------------------------
+
+[patch.map_xd]
+title        = "Suppress HalpMap PTE XD bit 63 writes"
+option       = "patch_pte"
+enabled      = true
+required     = false
+applies      = "Windows 10 1507 - 22H2 / Cobalt 21390+ (x86)"
+why          = "Prevents HalpMap from setting reserved bit 63 on PAE PTEs when mapping device/kernel pages."
+match        = "first"
+variant_mode = "first"
+
+[[patch.map_xd.variant]]
+label = "HalpMap (1809-22H2)"
+find = """
+  83 7D 0C 20                       # cmp dword ptr [ebp+0xC], 0x20
+  74 06                             # je +6
+  @xd[ 81 CE 00 00 00 80 ]          # or esi, 0x80000000 -> NOP
+"""
+nop = ["xd"]
+
+[[patch.map_xd.variant]]
+label = "HalpMap (21390+)"
+find = """
+  83 7D 0C 04                       # cmp dword ptr [ebp+0xC], 4
+  0F 85 ??*4                        # jne rel32
+  6A 03 5A                          # push 3; pop edx
+  @xd[ 81 CE 00 00 00 80 ]          # or esi, 0x80000000 -> NOP
+  83 7D F8 01                       # cmp [ebp-8], 1
+"""
+nop = ["xd"]
+
+[[patch.map_xd.variant]]
+label = "Legacy HalpMap (1803)"
+find  = "83 FB 20 74 08 B8 00 00 00 @msb[ 80 ] 89 45 14"
+write.msb = "00"
+
+[[patch.map_xd.variant]]
+label = "Legacy HalpMap (1703-1709)"
+find  = "83 7D 0C 04 75 0E 21 45 14 B8 00 00 00 @msb[ 80 ] 6A 03 5E 89 45 14"
+write.msb = "00"
+
+[[patch.map_xd.variant]]
+label = "Legacy HalpMap (1507-1607)"
+find  = "83 7D 0C 04 75 0E 21 45 F4 B8 00 00 00 @msb[ 80 ] 6A 03 5E 89 45 FC"
+write.msb = "00"
+
+# ---------------------------------------------------------------------------
+# 3. Application Processor (AP) Real-Mode Trampoline Dynamic NX Detection
+# ---------------------------------------------------------------------------
+
+[patch.ap_trampoline]
+title        = "Replace static AP real-mode EFER.NXE WRMSR with dynamic CPUID NX detection"
+option       = "patch_ap_trampoline"
+enabled      = true
+required     = false
+applies      = "Windows 8 / 8.1 / 10 x86 SMP systems"
+why = """
+During SMP secondary-core bringup, the HAL's 16-bit real-mode AP trampoline writes
+MSR 0x1A0 (IA32_MISC_ENABLE) and MSR 0xC0000080 (IA32_EFER.NXE). On non-NX CPUs
+that triggers #GP / triple-fault; unconditionally NOPing it breaks SMP on NX-capable
+CPUs whose page tables have bit 63 set.
+
+Replacing the 39-byte sequence with a dynamic `CPUID(0x80000001)` EDX[20] check
+enables EFER.NXE on NX-capable CPUs while skipping the WRMSR on non-NX CPUs.
+"""
+match        = "first"
+variant_mode = "first"
+
+[[patch.ap_trampoline.variant]]
+label = "Original AP real-mode trampoline -> dynamic CPUID NX check"
+find = """
+  @tramp[
+    2E F7 06 08 00 01 00 74 0E      # test word ptr cs:[8], 1; jz +0xE
+    66 B9 A0 01 00 00 0F 32         # mov ecx, 0x1A0; rdmsr
+    66 83 E2 FB 0F 30               # and edx, ~4; wrmsr
+    66 B9 80 00 00 C0 0F 32         # mov ecx, 0xC0000080; rdmsr
+    66 0D 00 08 00 00 0F 30         # or eax, 0x800; wrmsr
+  ]
+"""
+# @popf-asm: patches/asm/hal_ap_trampoline.s arch=32 key=write.tramp
+# BEGIN GENERATED
+write.tramp = """
+  66 B8 01 00 00 80 0F A2 66 F7 C2 00 00 10 00 74
+  16 66 B9 80 00 00 C0 0F 32 66 0D 00 08 00 00 0F
+  30 90 90 90 90 90 90
+"""
+# END GENERATED
+
+[[patch.ap_trampoline.variant]]
+label = "Upgrade legacy NOPed AP trampoline -> dynamic CPUID NX check"
+find = """
+  @tramp[
+    2E F7 06 08 00 01 00 74 0E
+    66 B9 A0 01 00 00 0F 32
+    66 83 E2 FB 0F 30
+    90*16
+  ]
+"""
+# @popf-asm: patches/asm/hal_ap_trampoline.s arch=32 key=write.tramp
+# BEGIN GENERATED
+write.tramp = """
+  66 B8 01 00 00 80 0F A2 66 F7 C2 00 00 10 00 74
+  16 66 B9 80 00 00 C0 0F 32 66 0D 00 08 00 00 0F
+  30 90 90 90 90 90 90
+"""
+# END GENERATED

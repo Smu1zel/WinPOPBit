@@ -1,0 +1,58 @@
+popf_version      = 1
+id                = "setup.win11_winsetup"
+legacy_name       = "win11_winsetup"
+title             = "Windows 11 Legacy Setup UI (x64) — Hardware Requirement Bypasses"
+summary           = "Stubs RAM, Processor, Secure Boot, and TPM checks in winsetup.dll to return TRUE."
+group             = "Windows 11 (SSE4.2)"
+arch              = "x64"
+require_any_match = true
+strict_checksum   = false
+targets           = ["sources/winsetup.dll"]
+
+[patch.verify_ram]
+title    = "Stub VerifyRAMRequirements -> return TRUE"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+ (Legacy Setup UI in boot.wim Index 2)"
+why      = "Located via UTF-16LE trace string in mdl_hwrequirementscheck.cpp; returning 1 passes minimum RAM verification."
+anchor.string_xref = { text = "VerifyRAMRequirements", encoding = "utf16", exact = true, scope = "func_entry" }
+stub = """
+  B8 01 00 00 00                    # mov eax, 1 (TRUE)
+  C3                                # ret
+"""
+
+[patch.verify_processor]
+title    = "Stub VerifyProcessorSupported -> return TRUE"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+"
+why      = "Returning 1 bypasses CPU model / POPCNT / SSE4.2 / core-count verification in Legacy Setup UI."
+anchor.string_xref = { text = "VerifyProcessorSupported", encoding = "utf16", exact = true, scope = "func_entry" }
+stub = """
+  B8 01 00 00 00                    # mov eax, 1 (TRUE)
+  C3                                # ret
+"""
+
+[patch.verify_secure_boot]
+title    = "Stub VerifySecureBoot -> return TRUE"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+"
+why      = "Returning 1 bypasses UEFI Secure Boot requirement in Legacy Setup UI."
+anchor.string_xref = { text = "VerifySecureBoot", encoding = "utf16", exact = true, scope = "func_entry" }
+stub = """
+  B8 01 00 00 00                    # mov eax, 1 (TRUE)
+  C3                                # ret
+"""
+
+[patch.verify_tpm]
+title    = "Stub VerifyTPMSupported -> return TRUE"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+"
+why      = "Returning 1 bypasses TPM 2.0 requirement in Legacy Setup UI."
+anchor.string_xref = { text = "VerifyTPMSupported", encoding = "utf16", exact = true, scope = "func_entry" }
+stub = """
+  B8 01 00 00 00                    # mov eax, 1 (TRUE)
+  C3                                # ret
+"""

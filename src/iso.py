@@ -13,10 +13,12 @@ from .utils import (
     require_admin,
     force_remove_tree,
 )
+from collections import defaultdict
 from .wim import WimMountSession
 from .wimlib import find_wimlib, run_wimlib, get_image_indexes
 from .sevenzip import find_7zip, extract_iso
-from .database import BlobDatabase
+from .core.engine import apply_popf_batch_to_file
+from .core.profile import Profile
 from .bcd import apply_bcd_commands
 from .patchers import PATCHER_REGISTRY
 
@@ -155,76 +157,94 @@ def find_oscdimg(custom_path: str = None) -> str:
     return download_adk_oscdimg(tools_dir)
 
 
-def apply_iso_blobs(iso_files_dir: str, db: BlobDatabase, blobs_dir: str):
+def apply_iso_profile(iso_files_dir: str, profile: Profile, blobs_dir: str):
     """
-    Applies enabled ISO-scoped (`scope="iso"` or `scope="both"`) blobs directly
-    to files inside the extracted ISO media directory (e.g. `sources\\appraiser.dll`,
-    `sources\\appraiserwc.dll`, `sources\\setupplatform.dll` used during in-place upgrades).
+    Applies enabled ISO-scoped (`scope="iso"` or `scope="both"`) patches and
+    replacements directly to files inside the extracted ISO media directory
+    (e.g. `sources\\appraiser*.dll`, `sources\\setupplatform.dll`, `sources\\hwreqchk.dll`).
+    Multiple `.popf` specs targeting the same file are batched into a single pass.
     """
-    if not db:
+    if not profile:
         return
 
-    iso_blobs = [
-        (b_id, b)
-        for b_id, b in db.blobs.items()
-        if b.enabled and b.scope in ("iso", "both")
-    ]
-    if not iso_blobs:
+    iso_applies = [a for a in profile.applies if a.enabled and a.scope in ("iso", "both")]
+    iso_replaces = [r for r in profile.replaces if r.enabled and r.scope in ("iso", "both")]
+    if not iso_applies and not iso_replaces:
         return
 
     print("\n" + "=" * 70)
     print("STEP 2B: Patching ISO Setup Files (In-Place Upgrade Compatibility)")
     print("=" * 70)
 
-    for b_id, blob in iso_blobs:
-        rel_target = blob.target.replace("/", os.sep).lstrip("\\/")
-        target_full_path = os.path.join(iso_files_dir, rel_target)
+    file_batches: dict[str, list[tuple[str, str, dict]]] = defaultdict(list)
+    target_order: list[str] = []
 
-        if blob.action == "patch":
-            if blob.patcher not in PATCHER_REGISTRY:
-                print(
-                    f"  [-] Error: Unregistered patcher '{blob.patcher}' for ISO blob '{b_id}'."
-                )
+    for entry in iso_applies:
+        if entry.patch not in PATCHER_REGISTRY:
+            print(f"  [-] Error: Unregistered patch '{entry.patch}' for ISO entry '{entry.id}'.")
+            continue
+        for target in entry.targets:
+            rel_target = target.replace("/", os.sep).lstrip("\\/")
+            full_path = os.path.join(iso_files_dir, rel_target)
+            if not os.path.exists(full_path):
+                print(f"  [-] ISO target '{target}' not found in media. Skipping.")
                 continue
-            if not os.path.exists(target_full_path):
-                print(
-                    f"  [-] ISO target '{blob.target}' not found in media. Skipping."
-                )
-                continue
-            print(
-                f"  [+] Executing patch handler '{blob.patcher}' on ISO file '{b_id}' at {blob.target}..."
-            )
-            clear_readonly(target_full_path)
-            take_ownership_and_grant(target_full_path)
-            handler = PATCHER_REGISTRY[blob.patcher]
-            if not handler(target_full_path, target_full_path, **blob.options):
+            if full_path not in file_batches:
+                target_order.append(full_path)
+            file_batches[full_path].append((entry.id, entry.patch, entry.options))
+
+    for full_path in target_order:
+        items = file_batches[full_path]
+        rel_disp = os.path.relpath(full_path, iso_files_dir).replace("\\", "/")
+        clear_readonly(full_path)
+        take_ownership_and_grant(full_path)
+
+        popf_batch = []
+        custom_items = []
+        for entry_id, patch_name, opts in items:
+            handler = PATCHER_REGISTRY[patch_name]
+            spec = getattr(handler, "__popf_spec__", None)
+            if spec is not None:
+                popf_batch.append((spec, opts))
+            else:
+                custom_items.append((entry_id, patch_name, handler, opts))
+
+        if popf_batch:
+            names = ", ".join(s.id for s, _ in popf_batch)
+            print(f"  [+] Applying [{names}] to ISO file {rel_disp}...")
+            if not apply_popf_batch_to_file(full_path, full_path, popf_batch):
+                raise RuntimeError(f"Patch batch [{names}] failed on ISO file '{rel_disp}'.")
+
+        for entry_id, patch_name, handler, opts in custom_items:
+            print(f"  [+] Executing custom patcher '{patch_name}' on ISO file '{entry_id}' at {rel_disp}...")
+            if not handler(full_path, full_path, **opts):
                 raise RuntimeError(
-                    f"Patch handler '{blob.patcher}' failed on ISO file '{b_id}' ({blob.target})."
+                    f"Patch handler '{patch_name}' failed on ISO file '{entry_id}' ({rel_disp})."
                 )
-        elif blob.action == "replace":
-            replacement_path = os.path.join(blobs_dir, blob.filename)
-            if not os.path.exists(replacement_path):
-                print(
-                    f"  [-] Warning: Replacement blob '{blob.filename}' missing. Skipping ISO blob '{b_id}'."
-                )
-                continue
-            if not os.path.exists(target_full_path):
-                print(
-                    f"  [-] ISO target '{blob.target}' does not exist in media. Skipping."
-                )
-                continue
+
+    for entry in iso_replaces:
+        replacement_path = os.path.join(blobs_dir, entry.file)
+        if not os.path.exists(replacement_path):
             print(
-                f"  [+] Replacing ISO file '{b_id}' with {blob.filename} -> {blob.target}..."
+                f"  [-] Warning: Replacement file '{entry.file}' missing. Skipping ISO entry '{entry.id}'."
             )
-            clear_readonly(target_full_path)
-            take_ownership_and_grant(target_full_path)
-            shutil.copy2(replacement_path, target_full_path)
+            continue
+        for target in entry.targets:
+            rel_target = target.replace("/", os.sep).lstrip("\\/")
+            full_path = os.path.join(iso_files_dir, rel_target)
+            if not os.path.exists(full_path):
+                print(f"  [-] ISO target '{target}' does not exist in media. Skipping.")
+                continue
+            print(f"  [+] Replacing ISO file '{entry.id}' with {entry.file} -> {target}...")
+            clear_readonly(full_path)
+            take_ownership_and_grant(full_path)
+            shutil.copy2(replacement_path, full_path)
 
 
 def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
     """
     Configures both BIOS (boot\\bcd) and UEFI (efi\\microsoft\\boot\\bcd) BCD stores on the ISO
-    using commands defined in badblobs.xml (or default fallback commands):
+    using commands defined in the active `.profile` (or default fallback commands):
     - Disables integrity checks and enables testsigning/advancedoptions for the boot loader ({default}).
     - Enables the legacy F8 boot menu (bootmenupolicy legacy) so users can see loading bar progress in real time.
     """
@@ -437,7 +457,7 @@ def build_iso(
     input_iso: str,
     output_iso: str,
     work_dir: str,
-    db: BlobDatabase,
+    profile: Profile,
     blobs_dir: str,
     selected_index: int = None,
     boot_only: bool = False,
@@ -450,16 +470,15 @@ def build_iso(
     """
     Orchestrates the complete automated ISO build pipeline:
     1. Elevates process privileges if needed.
-    2. Extracts the source Windows 11 ISO with 7-Zip (or copies an extracted folder).
-    3. Patches boot.wim (Index 2: Setup environment) with badblobs and offline registry tweaks.
+    2. Extracts the source Windows ISO with 7-Zip (or copies an extracted folder).
+    3. Patches boot.wim with the active `.profile` (batched `.popf` + replacements + offline registry).
     4. Patches install.wim / install.esd (Main OS + nested winre.wim recovery environment).
-    5. Modifies ISO BCD stores for legacy F8 menu and testsigning.
+    5. Patches ISO-scoped setup files and modifies ISO BCD stores.
     6. Rebuilds dual-boot (UEFI + BIOS) bootable ISO using oscdimg.
     """
     require_admin()
 
-    # BCD profile from badblobs.xml, applied to every BCD-Template and the ISO BCD stores
-    bcd_commands = db.bcd_commands if db else None
+    bcd_commands = profile.bcd_commands if profile else None
 
     oscdimg_bin = find_oscdimg(oscdimg_path)
     if not oscdimg_bin:
@@ -497,11 +516,12 @@ def build_iso(
     os.makedirs(work_dir, exist_ok=True)
 
     # Clean up any lingering staging folders and registry handles from previous runs
-    subprocess.run(
-        ["reg.exe", "unload", "HKLM\\POP42_OfflineSystem"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    for hive_key in ("HKLM\\POP42_Offline_SYSTEM", "HKLM\\POP42_Offline_SOFTWARE", "HKLM\\POP42_OfflineSystem"):
+        subprocess.run(
+            ["reg.exe", "unload", hive_key],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     force_remove_tree(mount_dir)
     force_remove_tree(re_mount_dir)
 
@@ -576,9 +596,9 @@ def build_iso(
         with WimMountSession(
             local_boot_wim, index=boot_idx, mount_dir=mount_dir
         ) as session:
-            session.apply_blobs(db, blobs_dir)
+            session.apply_profile(profile, blobs_dir)
             session.modify_offline_bcdtemplate(bcd_commands)
-            session.modify_offline_registry()
+            session.apply_offline_registry(profile.registry)
             session.commit()
 
     # Rebuild to drop the superseded file data left behind by in-place updates
@@ -659,9 +679,9 @@ def build_iso(
             with WimMountSession(
                 local_install_wim, index=idx, mount_dir=mount_dir
             ) as session:
-                session.apply_blobs(db, blobs_dir)
+                session.apply_profile(profile, blobs_dir)
                 session.modify_offline_bcdtemplate(bcd_commands)
-                session.modify_offline_registry()
+                session.apply_offline_registry(profile.registry)
 
                 # Patch nested WinRE (Windows Recovery Environment) inside the OS image
                 winre_path = os.path.join(
@@ -674,9 +694,9 @@ def build_iso(
                     with WimMountSession(
                         winre_path, index=1, mount_dir=re_mount_dir
                     ) as re_session:
-                        re_session.apply_blobs(db, blobs_dir)
+                        re_session.apply_profile(profile, blobs_dir)
                         re_session.modify_offline_bcdtemplate(bcd_commands)
-                        re_session.modify_offline_registry()
+                        re_session.apply_offline_registry(profile.registry)
                         re_session.commit()
                     run_wimlib(["optimize", winre_path], check=True)
 
@@ -697,7 +717,7 @@ def build_iso(
     # -------------------------------------------------------------------------
     # PART 2B: PATCH ISO ROOT SETUP FILES (e.g. sources\appraiser*.dll, sources\setupplatform.dll)
     # -------------------------------------------------------------------------
-    apply_iso_blobs(iso_files_dir, db, blobs_dir)
+    apply_iso_profile(iso_files_dir, profile, blobs_dir)
 
     # -------------------------------------------------------------------------
     # PART 3: BCD STORES CONFIGURATION

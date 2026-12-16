@@ -19,7 +19,7 @@ While this sounds virtually impossible on the surface, the amount of WRMSRs and 
 
 ## Prerequisites
 - Windows 7 or newer
-- If running from source, Python 3.7+ with `pefile`:
+- If running from source, Python 3.11+ with `pefile`:
   ```bash
   pip install pefile
   ```
@@ -38,9 +38,13 @@ You can build a bootable dual-boot (UEFI + BIOS) patched ISO from your original 
 ```bash
 python winpopbit.py build -i Win11_24H2_English_x64.iso -o Win11_Patched.iso --clean --index <index_number>
 ```
-For patching Windows 10, use a different command:
+For patching Windows 10 / 8.1 / 8 x86 (NX bypass), select the `win10_nx` profile:
 ```bash
-python winpopbit.py build -c badblobs_win10_nx.xml -i Windows10.iso -o Win10_Patched.iso --clean --index <index_number>
+python winpopbit.py build -p win10_nx -i Windows10.iso -o Win10_Patched.iso --clean --index <index_number>
+```
+For VIA U3xxx CPUs (which have SSE4.1 and require no replacement DLLs):
+```bash
+python winpopbit.py build -p win11_via_u3xxx -i Win11_24H2_English_x64.iso -o Win11_VIA.iso --clean --index <index_number>
 ```
 > [!NOTE]
 > This command will automatically request Administrator elevation to manage WIM mounts and offline registry hives.
@@ -86,31 +90,28 @@ on basically anything that can run a Win32 executable.
 
 ## Why do I need DLLs?
 > [!IMPORTANT]
-> The **one** exception to this requirement is some VIA U3xxx CPUs, since they have SSE4.1. For these, a separate badblobs configuration file is provided and can be used with the `-c` flag.
+> The **one** exception to this requirement is some VIA U3xxx CPUs, since they have SSE4.1. For these, use the `win11_via_u3xxx` profile (`-p win11_via_u3xxx`).
 
 For some reason, Microsoft compiled `WindowsCodecs.dll` and `msxml6.dll` with SSE4.1 instructions (`PMOVSXBW` and `PMOVZXBW`). If you do not replace `WindowsCodecs.dll`, Windows Setup will crash and restart when attempting to execute it.
 Even if you deploy the WIM manually, Windows will later enter Automatic Recovery as it tries to execute setup.exe again to finish installing.
 Likewise, skipping `msxml6.dll` will cause Windows to appear to install, but later fail to register *any* AppX package, resulting in "Why did my PC restart?" and a very broken install that can't even start explorer.
 For these reasons, replacing these files with their 23H2 versions in `blobs/` is required.
 
-## Customizing Blobs and BCD (`badblobs.xml`)
-WinPOPBit tracks problematic binaries and boot configurations using `badblobs.xml`. Each `<Blob>` entry defines target paths and actions (`patch`, `replace`, `ignore`). You can customize or add replacement blobs by editing `badblobs.xml`.
+## Declarative Patches (`.popf`) & Device-Tree Profiles (`.profile`)
+WinPOPBit defines every binary patch in self-documenting, C99-portable `.popf` files under [`patches/`](patches/) (with code caves compiled from commented GNU assembly in [`patches/asm/`](patches/asm/) and verified via `python scripts/popf_asm.py --check`), and composes ISO builds using device-tree `.profile` files under [`profiles/`](profiles/):
 
-Additionally, the `<Bcd>` section allows configuring which `bcdedit` commands are executed against both the BIOS (`boot\bcd`) and UEFI (`efi\microsoft\boot\bcd`) BCD stores on the installation media:
-
-```xml
-<Bcd>
-    <Command>/set {default} nointegritychecks Yes</Command>
-    <Command>/set {default} bootmenupolicy legacy</Command>
-</Bcd>
-```
+- **Profile inheritance (`extends`):** `profiles/win11_sse42.profile` and `profiles/win11_via_u3xxx.profile` both extend `profiles/_base_win11.profile` and override only what differs.
+- **Offline registry & BCD:** Offline registry tweaks (such as disabling ReFS auto-load in WinPE) and `bcdedit` commands live declaratively inside each `.profile` file.
+- **Full Documentation:**
+  - [`.popf` & `.profile` Format Specification](docs/POPF_SPEC.md)
+  - [Auto-Generated Patch & Profile Reference](docs/PATCHES.md)
 
 ---
 
 ## Known issues
 - AGP GPUs will not work by default. See [this post](https://github.com/Smu1zel/WinPOPBit/discussions/23#discussioncomment-19227008) on the drivers Discussion thread for a solution.
 - For NX patching, you have to manually set `nx AlwaysOff` to avoid a MEMORY_MANAGEMENT bluescreen on Northwood and Willamette, and `nointegritychecks Yes` to fix booting after install.
-- If HPET is unavailable (many nForce boards), Windows 11 will hang. If you absolutely cannot enable HPET in your BIOS, enable `pcat_clk_removal_workaround` in badblobs.xml.
+- If HPET is unavailable (many nForce boards), Windows 11 will hang. If you absolutely cannot enable HPET in your BIOS, set `pcat_clk_removal_workaround = true` in your `.profile` (or extend `win11_sse42.profile`).
 - Intel Core 2 CPUs are not currently supported on Windows 11. These lack POPCNT, which *is* used heavily.
 - This whole thing is experimental. Please file any bugs or quirks you find in the Issues tab.
 

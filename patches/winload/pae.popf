@@ -1,0 +1,42 @@
+popf_version = 1
+id           = "winload.pae"
+legacy_name  = "winload_pae"
+title        = "Windows Boot Loader (x86) — Force PAE Bypass"
+summary      = "Bypasses the CPUID.01h:EDX[6] PAE flag check in 32-bit winload (for Pentium M Banias)."
+group        = "Windows 10 (NX)"
+arch         = "x86"
+targets      = [
+  "Windows/System32/boot/winload.exe",
+  "Windows/System32/winload.exe",
+  "Windows/System32/boot/winload.efi",
+  "Windows/System32/winload.efi",
+]
+
+[patch.force_pae]
+title    = "NOP OslMain CPUID.01h:EDX[6] PAE check"
+option   = "force_pae"
+enabled  = true
+required = false
+applies  = "Windows 8 / 8.1 / 10 x86 (1507 - 22H2)"
+why = """
+Some CPUs — notably Intel Pentium M Banias (Family 6 Model 9) — physically support
+PAE in hardware but omit the PAE bit from CPUID.01h:EDX[6]. Analogous to Linux's
+`forcepae` boot parameter, this patch NOPs the conditional jump in OslMain right
+after `Archx86Cpuid(1)` tests bit 6 (0x40) of EDX, allowing winload to enable
+CR4.PAE and boot the x86 PAE kernel. No-op on CPUs that already advertise PAE.
+"""
+match = "unique"
+find = """
+  ( 6A 01                           # push 1                         (1803-22H2)
+  | [50..57] [50..57] [50..57]      # push reg; push reg; push reg   (1507-1709)
+  | [50..57] [50..57]               # push reg; push reg
+  )
+  E8 ??*4                           # call Archx86Cpuid
+  ( F6 44 24 ??                     # test byte ptr [esp+disp8], 40h
+  | F6 84 24 ??*4                   # test byte ptr [esp+disp32], 40h (1809/1903)
+  | F6 45 ??                        # test byte ptr [ebp+disp8], 40h
+  )
+  40                                # imm8 = 0x40 (PAE bit 6)
+  @jcc[ ( 0F 84 ??*4 | 74 ?? ) ]    # je fail_not_pae_capable -> NOP
+"""
+nop = ["jcc"]

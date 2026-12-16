@@ -1,0 +1,70 @@
+popf_version      = 1
+id                = "setup.win11_appraiserres"
+legacy_name       = "win11_appraiserres"
+title             = "Windows 11 Setup Appraiser Rules — Hardware Requirement Bypass"
+summary           = "Flips Windows 11 hardware blocking rules in appraiserres.dll from =TRUE to =NOPE."
+group             = "Windows 11 (SSE4.2)"
+arch              = "any"
+require_any_match = true
+strict_checksum   = false
+targets           = ["sources/appraiserres.dll"]
+
+[patch.hw_rules]
+title        = "Disable hardware requirement blocking rules (=TRUE -> =NOPE)"
+enabled      = true
+required     = true
+applies      = "Windows 11 21H2 - 26300+"
+why = """
+appraiserres.dll embeds plain-text decision rules under [DT_ANY_SVH_BlockingSV]
+and [DT_ANY_MEM_MemoryRequirementViolatedForArchitecture]. Flipping the hardware
+requirement rules (DualCore, Memory, SystemDiskSize, UefiSecureBoot, TpmVersion,
+CpuFms, PopCnt, SSE4.2, MemoryRequirementViolated64) from `=TRUE` to `=NOPE`
+preserves exact byte length, PE layout, S-Mode, and driver/app compatibility rules.
+"""
+match        = "all"
+variant_mode = "all"
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_CCO_DualCoreBlockingSV"
+find  = '$ASCII("T:DT_ALL_CCO_DualCoreBlockingSV=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_MEM_MemoryBlockingSV"
+find  = '$ASCII("T:DT_ALL_MEM_MemoryBlockingSV=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_SDS_SystemDiskSizeBlockingSV"
+find  = '$ASCII("T:DT_ALL_SDS_SystemDiskSizeBlockingSV=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_UEF_UefiSecureBootBlockingSV"
+find  = '$ASCII("T:DT_ALL_UEF_UefiSecureBootBlockingSV=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_TPM_TpmVersionBlockingSV[Setup]"
+find  = '$ASCII("T:DT_ALL_TPM_TpmVersionBlockingSV") ( $ASCII("Setup") | ) $ASCII("=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_CFM_CpuFmsBlockingSV[Setup]"
+find  = '$ASCII("T:DT_ALL_CFM_CpuFmsBlockingSV") ( $ASCII("Setup") | ) $ASCII("=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_POP_PopCntBlockingSV"
+find  = '$ASCII("T:DT_ALL_POP_PopCntBlockingSV=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_S42_SSE4[.2]BlockingSV"
+find  = '$ASCII("T:DT_ALL_S42_SSE4") ( $ASCII(".") | ) $ASCII("2BlockingSV=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ALL_REF_MemoryRequirementViolated64"
+find  = '$ASCII("T:DT_ALL_REF_MemoryRequirementViolated64=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'

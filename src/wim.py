@@ -1,15 +1,16 @@
 import os
-import subprocess
 import shutil
-from .utils import (
-    take_ownership_and_grant,
-    clear_readonly,
-    force_remove_tree,
-)
-from .patchers import PATCHER_REGISTRY
-from .patchers.early_bugcheck import patch_winload_early_bugcheck_file
-from .database import BlobDatabase
+import subprocess
+from collections import defaultdict
+
 from .bcd import apply_bcd_commands
+from .core.engine import apply_popf_batch_to_file
+from .core.profile import Profile, RegistryEntry
+from .patchers import PATCHER_REGISTRY
+from .utils import (
+    force_remove_tree,
+    take_ownership_and_grant,
+)
 from .wimlib import run_wimlib
 
 
@@ -35,8 +36,8 @@ class WimMountSession:
         self.mount_dir = mount_dir
         self.mounted = False
         self.committed = False
-        self.reg_loaded = False
-        self._requested = set()
+        self._loaded_hives: set[str] = set()
+        self._requested: set[str] = set()
 
     def __enter__(self):
         force_remove_tree(self.mount_dir)
@@ -90,200 +91,221 @@ class WimMountSession:
             if "*" not in p and "?" not in p
         )
 
-    def apply_blobs(self, db: BlobDatabase, blobs_dir: str):
-        """Applies all enabled WIM-scoped blobs to the staged WIM files using options from badblobs.xml."""
-        enabled = [
-            b for b in db.blobs.values() if b.enabled and b.scope in ("wim", "both")
-        ]
-        if enabled:
-            self.stage(*[b.target for b in enabled])
+    def apply_profile(self, profile: Profile, blobs_dir: str):
+        """
+        Applies all enabled WIM-scoped `[[apply]]` patches and `[[replace]]` files
+        from `profile`. Multiple `.popf` specs targeting the same binary (or hardlinked
+        inode) are batched into a single PE load / write / checksum pass.
+        """
+        wim_applies = [a for a in profile.applies if a.enabled and a.scope in ("wim", "both")]
+        wim_replaces = [r for r in profile.replaces if r.enabled and r.scope in ("wim", "both")]
 
-        patched_inodes = set()
+        all_targets: list[str] = []
+        for entry in wim_applies:
+            all_targets.extend(entry.targets)
+        for entry in wim_replaces:
+            all_targets.extend(entry.targets)
+        if all_targets:
+            self.stage(*dict.fromkeys(all_targets))
 
-        for b_id, blob in db.blobs.items():
-            if not blob.enabled or blob.scope not in ("wim", "both"):
+        # Group `.popf` patch specs by physical target file so each binary is loaded once
+        file_batches: dict[str, list[tuple[str, str, dict]]] = defaultdict(list)
+        target_order: list[str] = []
+        seen_inodes: set[tuple] = set()
+
+        for entry in wim_applies:
+            handler = PATCHER_REGISTRY.get(entry.patch)
+            if handler is None:
+                print(f"  [-] Error: Unregistered patch '{entry.patch}' for '{entry.id}'.")
                 continue
 
-            target_full_path = os.path.join(self.mount_dir, _wim_rel(blob.target))
-
-            if blob.action == "patch":
-                if blob.patcher in PATCHER_REGISTRY:
-                    if os.path.exists(target_full_path):
-                        st = os.stat(target_full_path)
-                        inode_key = (st.st_dev, st.st_ino, blob.patcher) if st.st_ino else None
-                        if inode_key and inode_key in patched_inodes:
-                            print(
-                                f"  [*] Target '{blob.target}' is hardlinked to an already-patched file for '{blob.patcher}'. Skipping duplicate patch."
-                            )
-                            continue
-                        print(
-                            f"  [+] Executing patch handler '{blob.patcher}' on '{b_id}' at {blob.target}..."
-                        )
-                        take_ownership_and_grant(target_full_path)
-                        handler = PATCHER_REGISTRY[blob.patcher]
-                        if not handler(
-                            target_full_path, target_full_path, **blob.options
-                        ):
-                            raise RuntimeError(
-                                f"Patch handler '{blob.patcher}' failed on '{b_id}' ({blob.target})."
-                            )
-                        if inode_key:
-                            patched_inodes.add(inode_key)
-                    else:
-                        print(
-                            f"  [-] Target '{blob.target}' not found in this image index. Skipping."
-                        )
-                else:
+            for target in entry.targets:
+                full_path = os.path.join(self.mount_dir, _wim_rel(target))
+                if not os.path.exists(full_path):
                     print(
-                        f"  [-] Error: Unregistered patcher '{blob.patcher}' for blob '{b_id}'."
-                    )
-
-            elif blob.action == "replace":
-                replacement_path = os.path.join(blobs_dir, blob.filename)
-                if not os.path.exists(replacement_path):
-                    print(
-                        f"  [-] Warning: Replacement blob '{blob.filename}' missing. Skipping '{b_id}'."
+                        f"  [-] Target '{target}' not found in this image index. Skipping."
                     )
                     continue
 
-                if os.path.exists(target_full_path):
+                st = os.stat(full_path)
+                spec = getattr(handler, "__popf_spec__", None)
+                dedup_id = spec.id if spec is not None else entry.patch
+                inode_key = (st.st_dev, st.st_ino, dedup_id) if st.st_ino else None
+                if inode_key and inode_key in seen_inodes:
                     print(
-                        f"  [+] Replacing blob '{b_id}' with {blob.filename} -> {blob.target}..."
-                    )
-                    take_ownership_and_grant(target_full_path)
-                    shutil.copy2(replacement_path, target_full_path)
-                else:
-                    print(
-                        f"  [-] Target '{blob.target}' does not exist in this image index. Skipping."
-                    )
-
-        # If ntoskrnl (or any enabled blob) enabled 'restore_early_bugcheck', also apply the
-        # paired winload framebuffer pre-mapping and scratch-buffer expansion patch to all
-        # present winload.exe / winload.efi binaries in this WIM image.
-        if any(b.options.get("restore_early_bugcheck") is True for b in enabled):
-            winload_targets = (
-                "Windows/System32/boot/winload.exe",
-                "Windows/System32/winload.exe",
-                "Windows/System32/boot/winload.efi",
-                "Windows/System32/winload.efi",
-            )
-            self.stage(*winload_targets)
-            for wl_target in winload_targets:
-                wl_full_path = os.path.join(self.mount_dir, _wim_rel(wl_target))
-                if not os.path.exists(wl_full_path):
-                    continue
-                st = os.stat(wl_full_path)
-                inode_key = (
-                    (st.st_dev, st.st_ino, "early_bugcheck_winload")
-                    if st.st_ino
-                    else None
-                )
-                if inode_key and inode_key in patched_inodes:
-                    print(
-                        f"  [*] Target '{wl_target}' is hardlinked to an already-patched file for 'early_bugcheck_winload'. Skipping duplicate patch."
+                        f"  [*] Target '{target}' is hardlinked to an already-queued file for '{dedup_id}'. Skipping duplicate."
                     )
                     continue
-                print(
-                    f"  [+] Applying paired early bugcheck winload patch to {wl_target}..."
-                )
-                take_ownership_and_grant(wl_full_path)
-                if not patch_winload_early_bugcheck_file(wl_full_path, wl_full_path):
-                    raise RuntimeError(
-                        f"Early bugcheck winload patch failed on '{wl_target}'."
-                    )
                 if inode_key:
-                    patched_inodes.add(inode_key)
+                    seen_inodes.add(inode_key)
+
+                if full_path not in file_batches:
+                    target_order.append(full_path)
+                file_batches[full_path].append((entry.id, entry.patch, entry.options))
+
+        for full_path in target_order:
+            items = file_batches[full_path]
+            rel_disp = os.path.relpath(full_path, self.mount_dir).replace("\\", "/")
+            take_ownership_and_grant(full_path)
+
+            popf_batch = []
+            custom_items = []
+            for entry_id, patch_name, opts in items:
+                handler = PATCHER_REGISTRY[patch_name]
+                spec = getattr(handler, "__popf_spec__", None)
+                if spec is not None:
+                    popf_batch.append((spec, opts))
+                else:
+                    custom_items.append((entry_id, patch_name, handler, opts))
+
+            if popf_batch:
+                names = ", ".join(s.id for s, _ in popf_batch)
+                print(f"  [+] Applying [{names}] to {rel_disp}...")
+                if not apply_popf_batch_to_file(full_path, full_path, popf_batch):
+                    raise RuntimeError(f"Patch batch [{names}] failed on '{rel_disp}'.")
+
+            for entry_id, patch_name, handler, opts in custom_items:
+                print(f"  [+] Executing custom patcher '{patch_name}' on '{entry_id}' at {rel_disp}...")
+                if not handler(full_path, full_path, **opts):
+                    raise RuntimeError(
+                        f"Patch handler '{patch_name}' failed on '{entry_id}' ({rel_disp})."
+                    )
+
+        # File replacements (e.g. 23H2 WindowsCodecs.dll / msxml6.dll)
+        for entry in wim_replaces:
+            replacement_path = os.path.join(blobs_dir, entry.file)
+            if not os.path.exists(replacement_path):
+                print(
+                    f"  [-] Warning: Replacement file '{entry.file}' missing. Skipping '{entry.id}'."
+                )
+                continue
+            for target in entry.targets:
+                full_path = os.path.join(self.mount_dir, _wim_rel(target))
+                if os.path.exists(full_path):
+                    print(f"  [+] Replacing '{entry.id}' with {entry.file} -> {target}...")
+                    take_ownership_and_grant(full_path)
+                    shutil.copy2(replacement_path, full_path)
+                else:
+                    print(
+                        f"  [-] Target '{target}' does not exist in this image index. Skipping."
+                    )
 
     def modify_offline_bcdtemplate(self, bcd_commands: list = None):
-        bcdtemplate = os.path.join(self.mount_dir, "Windows", "System32", "config", "BCD-Template")
+        bcdtemplate = os.path.join(
+            self.mount_dir, "Windows", "System32", "config", "BCD-Template"
+        )
         self.stage(
             "Windows\\System32\\config\\BCD-Template",
             "Windows\\System32\\config\\BCD-Template.LOG*",
         )
         if not os.path.exists(bcdtemplate):
             return
-            
-        print("  [+] Configuring offline BCD-Template from the badblobs BCD profile...")
+
+        print("  [+] Configuring offline BCD-Template from profile...")
         apply_bcd_commands(bcdtemplate, bcd_commands, template=True)
 
-    def modify_offline_registry(self):
+    def apply_offline_registry(self, registry_entries: list[RegistryEntry]):
         """
-        Loads the offline SYSTEM hive (Windows\\System32\\config\\SYSTEM) into HKLM\\POP42_OfflineSystem
+        Applies declarative `[[registry]]` edits from the active profile to offline
+        Windows registry hives (e.g. disabling ReFS/ReFSv1 auto-load in SYSTEM).
         """
-        system_hive = os.path.join(
-            self.mount_dir, "Windows", "System32", "config", "SYSTEM"
-        )
-        self.stage(
-            "Windows\\System32\\config\\SYSTEM",
-            "Windows\\System32\\config\\SYSTEM.LOG*",
-        )
-        if not os.path.exists(system_hive):
+        enabled = [r for r in registry_entries if r.enabled]
+        if not enabled:
             return
 
-        print("  [+] Configuring offline registry (disabling ReFS)...")
-        # Ensure any leftover hive from a prior interrupted session is unloaded
-        subprocess.run(
-            ["reg.exe", "unload", "HKLM\\POP42_OfflineSystem"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        by_hive: dict[str, list[RegistryEntry]] = defaultdict(list)
+        for reg in enabled:
+            by_hive[reg.hive.upper()].append(reg)
 
-        res = subprocess.run(
-            ["reg.exe", "load", "HKLM\\POP42_OfflineSystem", system_hive],
-            capture_output=True,
-            text=True,
-            errors="replace",
-        )
-        if res.returncode != 0:
-            err_msg = ((res.stderr or "") + (res.stdout or "")).strip()
-            print(
-                f"  [-] Warning: Failed to load offline SYSTEM hive (exit {res.returncode}): {err_msg}"
+        for hive_name, entries in by_hive.items():
+            hive_path = os.path.join(
+                self.mount_dir, "Windows", "System32", "config", hive_name
             )
-            return
+            self.stage(
+                f"Windows\\System32\\config\\{hive_name}",
+                f"Windows\\System32\\config\\{hive_name}.LOG*",
+            )
+            if not os.path.exists(hive_path):
+                continue
 
-        if res.returncode == 0:
-            self.reg_loaded = True
+            mount_key = f"HKLM\\POP42_Offline_{hive_name}"
+            # Ensure any leftover hive from a prior interrupted session is unloaded
+            subprocess.run(
+                ["reg.exe", "unload", mount_key],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+            res = subprocess.run(
+                ["reg.exe", "load", mount_key, hive_path],
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+            if res.returncode != 0:
+                err_msg = ((res.stderr or "") + (res.stdout or "")).strip()
+                print(
+                    f"  [-] Warning: Failed to load offline {hive_name} hive (exit {res.returncode}): {err_msg}"
+                )
+                continue
+
+            self._loaded_hives.add(mount_key)
             try:
-                # Disable ReFS & ReFSv1 services (Start=4, remove BootFlags and Group) to prevent WinPE auto-load
-                for srv in ("ReFS", "ReFSv1"):
-                    for cs in ("ControlSet001", "ControlSet002"):
-                        srv_key = f"HKLM\\POP42_OfflineSystem\\{cs}\\Services\\{srv}"
-                        subprocess.run(
-                            [
-                                "reg.exe",
-                                "add",
-                                srv_key,
-                                "/v",
-                                "Start",
-                                "/t",
-                                "REG_DWORD",
-                                "/d",
-                                "4",
-                                "/f",
-                            ],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        # BootFlags=0x80 (CM_SERVICE_WINPE_BOOT_LOAD) forces WinPE to promote the driver to boot-start
-                        subprocess.run(
-                            ["reg.exe", "delete", srv_key, "/v", "BootFlags", "/f"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        # Remove from 'Boot File System' load order group
-                        subprocess.run(
-                            ["reg.exe", "delete", srv_key, "/v", "Group", "/f"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
+                for entry in entries:
+                    label = entry.description or entry.id
+                    print(f"  [+] Applying offline registry tweak ({hive_name}): {label}...")
+                    prefixes = entry.controlsets if entry.controlsets else ("",)
+                    for prefix in prefixes:
+                        for subkey in entry.keys:
+                            rel_key = f"{prefix}\\{subkey}" if prefix else subkey
+                            full_key = f"{mount_key}\\{rel_key}"
+                            for val_name, val_int in entry.set_dword.items():
+                                subprocess.run(
+                                    [
+                                        "reg.exe",
+                                        "add",
+                                        full_key,
+                                        "/v",
+                                        val_name,
+                                        "/t",
+                                        "REG_DWORD",
+                                        "/d",
+                                        str(val_int),
+                                        "/f",
+                                    ],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                )
+                            for val_name, val_str in entry.set_string.items():
+                                subprocess.run(
+                                    [
+                                        "reg.exe",
+                                        "add",
+                                        full_key,
+                                        "/v",
+                                        val_name,
+                                        "/t",
+                                        "REG_SZ",
+                                        "/d",
+                                        val_str,
+                                        "/f",
+                                    ],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                )
+                            for val_name in entry.delete:
+                                subprocess.run(
+                                    ["reg.exe", "delete", full_key, "/v", val_name, "/f"],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                )
             finally:
-                # Unload hive to release file locks on the mount folder
                 subprocess.run(
-                    ["reg.exe", "unload", "HKLM\\POP42_OfflineSystem"],
+                    ["reg.exe", "unload", mount_key],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                self.reg_loaded = False
+                self._loaded_hives.discard(mount_key)
 
     def commit(self):
         """Writes every staged file back into the WIM image and removes the staging directory."""
@@ -312,16 +334,14 @@ class WimMountSession:
             force_remove_tree(self.mount_dir)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        # Guarantee offline registry hive is unloaded
-        if self.reg_loaded:
+        for mount_key in list(self._loaded_hives):
             subprocess.run(
-                ["reg.exe", "unload", "HKLM\\POP42_OfflineSystem"],
+                ["reg.exe", "unload", mount_key],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            self.reg_loaded = False
+            self._loaded_hives.discard(mount_key)
 
-        # If an error occurred or commit() was not called, safely discard changes to prevent mount poisoning
         if self.mounted:
             print(
                 f"[!] Exception or abort detected. Discarding changes for {self.mount_dir}..."

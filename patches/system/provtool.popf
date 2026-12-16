@@ -1,0 +1,26 @@
+popf_version = 1
+id           = "system.provtool_exit"
+legacy_name  = "provtool_exit"
+title        = "Windows Provisioning Tool — Immediate Exit 0"
+summary      = "Patches provtool.exe entry point to return 0, avoiding ntdll's SSE4.2 CRC32 crash during Setup."
+group        = "Windows 11 (SSE4.2)"
+arch         = "any"
+targets      = ["Windows/System32/provtool.exe"]
+
+[patch.entry_exit_zero]
+title    = "Overwrite PE entry point with 'xor eax, eax; ret'"
+required = true
+applies  = "Windows 11 24H2+ (x64)"
+why = """
+During the post-install specialize / OOBE pass, Windows Setup invokes provtool.exe,
+which triggers an unhandled SSE4.2 CRC32 illegal instruction (#UD) inside ntdll.dll
+on CPUs without SSE4.2 (AMD Phenom II / Athlon II / K10).
+
+Overwriting provtool.exe's PE entry point with `xor eax, eax; ret` causes it to exit
+immediately with STATUS_SUCCESS (0), allowing Windows Setup to finish cleanly.
+"""
+anchor.entrypoint = true
+write = """
+  31 C0    # xor eax, eax  (return 0 / STATUS_SUCCESS)
+  C3       # ret
+"""

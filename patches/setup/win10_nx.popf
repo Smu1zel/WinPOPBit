@@ -1,0 +1,54 @@
+popf_version      = 1
+id                = "setup.win10_nx"
+legacy_name       = "setup_nx"
+title             = "Windows 10 Setup Appraiser (x86) — NX Check Bypass"
+summary           = "Bypasses IsProcessorFeaturePresent(PF_NX_ENABLED) in appraiser.dll / appraiserwc.dll for in-place upgrades."
+group             = "Windows 10 (NX)"
+arch              = "x86"
+require_any_match = true
+strict_checksum   = false
+targets           = [
+  "sources/appraiser.dll",
+  "sources/appraiserwc.dll",
+]
+
+[patch.bypass_nx]
+title    = "Force GetNxSupport to report NXSupport = TRUE"
+option   = "bypass_nx"
+enabled  = true
+required = true
+applies  = "Windows 10 x86 (1507 - 22H2 and Cobalt 21390+)"
+why = """
+During in-place upgrades (e.g. Windows 7 -> Windows 10 x86), Setup runs GetNxSupport
+inside appraiser.dll / appraiserwc.dll, calling IsProcessorFeaturePresent(0x0C)
+(PF_NX_ENABLED). If FALSE, Setup falls back to CPUID/NxDriver and blocks the upgrade.
+
+Patching the conditional jump immediately after `test eax, eax` forces GetNxSupport
+to unconditionally report `NXSupport = L"TRUE"` and `NXDriverResult = L"NotApplicable"`.
+"""
+match        = "first"
+variant_mode = "first"
+
+[[patch.bypass_nx.variant]]
+label = "GetNxSupport (Win10 1507-22H2: jz +8 -> nop; nop)"
+find = """
+  6A 0C                             # push 0x0C (PF_NX_ENABLED)
+  FF 15 $IAT(IsProcessorFeaturePresent)
+  85 C0                             # test eax, eax
+  @jcc[ 74 08 ]                     # jz +8 -> 90 90
+  C7 03 ??*4                        # mov dword ptr [ebx], L"TRUE"
+  EB ??                             # jmp .set_not_applicable_ret
+"""
+nop = ["jcc"]
+
+[[patch.bypass_nx.variant]]
+label = "GetNxSupport (Win10 21390+: jnz disp8 -> jmp disp8)"
+find = """
+  6A 0C                             # push 0x0C (PF_NX_ENABLED)
+  FF 15 $IAT(IsProcessorFeaturePresent)
+  85 C0                             # test eax, eax
+  @jcc[ 75 ] ??                     # jnz +disp8 -> EB +disp8 (jmp)
+  E8 ??*4                           # call GetCpuNxViaCpuid
+  83 E8 00                          # sub eax, 0
+"""
+write.jcc = "EB"

@@ -1,0 +1,398 @@
+popf_version = 1
+id           = "ntoskrnl.nx"
+legacy_name  = "kernel_nx"
+title        = "Windows 8 / 8.1 / 10 NT Kernel (x86) — NX / PAE Bit 63 Bypass"
+summary      = "Converts KF_NX to optional in KiInitializeProcessor and strips hardcoded PAE PTE/PDE bit-63 writes across the Memory Manager."
+group        = "Windows 10 (NX)"
+arch         = "x86"
+targets      = ["Windows/System32/ntoskrnl.exe"]
+
+# ---------------------------------------------------------------------------
+# 1. KiInitializeProcessor Mandatory Feature Mask (KF_NX bit 29)
+# ---------------------------------------------------------------------------
+
+[patch.mandatory_feature_mask]
+title        = "Clear KF_NX (0x20000000) from KiInitializeProcessor mandatory feature mask"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 8.0 / 8.1 / 10 x86 (1507 - 22H2)"
+why = """
+In KiInitializeProcessor, the x86 kernel checks mandatory CPU features via:
+  mov ecx, 0x20013cb6  (or 0x200138b6 on Win8/8.1/10 1507)
+  and eax, ecx
+  cmp eax, ecx
+  jne BugCheck         ; 0x5D on BSP, 0x3E on APs
+
+Bit 29 (0x20000000) is KF_NX. Clearing that high byte from 0x20 to 0x00 makes
+NX optional so CPUs without NX/XD (Pentium 4 Willamette/Northwood, Pentium M)
+can boot without BugCheck 0x5D / 0x3E.
+"""
+match        = "all"
+variant_mode = "all"
+
+[[patch.mandatory_feature_mask.variant]]
+label = "KiInitializeProcessor mask in ecx (Win10 1507 - 22H2)"
+find = """
+  B9 B6 ( 3C | 38 ) 01 @nx[ 20 ]    # mov ecx, 0x20013CB6 / 0x200138B6
+  23 ( C1 | F1 )                    # and eax/esi, ecx
+  3B ( C1 | F1 )                    # cmp eax/esi, ecx
+"""
+write.nx = "00"
+
+[[patch.mandatory_feature_mask.variant]]
+label = "KiInitializeProcessor mask in edx (Win8.0 / 8.1)"
+find = """
+  BA B6 38 01 @nx[ 20 ]             # mov edx, 0x200138B6
+  23 ( C2 | CA )                    # and eax/ecx, edx
+  3B ( C2 | CA )                    # cmp eax/ecx, edx
+"""
+write.nx = "00"
+
+# ---------------------------------------------------------------------------
+# 2. MmProtectToPteMask Static Table & 1507-1607 Dynamic Populator
+# ---------------------------------------------------------------------------
+
+[patch.mm_protect_to_pte_mask]
+title    = "Clear bit 63 across all 32 entries of MmProtectToPteMask"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1703 - 22H2 (x86)"
+why = """
+Windows 10 1703+ hardcodes 0x8000000000000000 into the static 32-entry
+MmProtectToPteMask table for all 16 non-executable page protections. On CPUs
+without NX, bit 63 is an illegal reserved bit in PAE mode; touching any
+non-executable page (pools, stacks, shared user data) triggers #PF (RSVD).
+"""
+op = "clear_table_bit63"
+params = { signature = "00 00 00 00 00 00 00 80 00 00 00 00 00 00 00 80 00*16", already_signature = "00*32 00 08 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 08 00 00 00 00 00 00 00 02 00 00 00 00 00 00", entry_count = 32, entry_size = 8, byte_offset = 7 }
+
+[patch.legacy_pte_mask_populator]
+title    = "Disable 1507-1607 INIT MmProtectToPteMask dynamic bit-63 populator"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1507 - 1607 (x86)"
+why = """
+Windows 10 1507-1607 stores MmProtectToPteMask in ALMOSTRO with bit 63 initially
+clear, then populates bit 63 dynamically in INIT via an indexed OR loop and pairs
+references to MmProtectToPteMask[2].HighPart with NOT-guarded `or reg, 0x80000000`.
+"""
+op = "win10_legacy_pte_mask_populator"
+
+[patch.legacy_extra_xd]
+title        = "NOP legacy 1507-1607 self-map PDE and prototype/PFN XD writes"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1507 - 1607 (x86)"
+why          = "Suppresses two 1507-1607 XD bit-63 writes outside the MmProtectToPteMask[2].HighPart window."
+match        = "first"
+variant_mode = "all"
+
+[[patch.legacy_extra_xd.variant]]
+label = "MmCreateProcessAddressSpace self-map PDE (1507-1607)"
+find  = "6A 1C 5B E9 ??*4 8B ( 44 | 4C ) 24 ?? 23 ( C2 | D1 ) @xd[ 81 CE 00 00 00 80 ] 89 ( 44 | 54 ) 24 ?? 23 74 24 ??"
+nop   = ["xd"]
+
+[[patch.legacy_extra_xd.variant]]
+label = "Prototype/PFN PTE NOT-masked XD write (1507-1607)"
+find  = "8B 46 08 25 00 04 00 00 83 C8 00 75 0E F7 D1 @xd[ 81 CA 00 00 00 80 ] F7 D7"
+nop   = ["xd"]
+
+# ---------------------------------------------------------------------------
+# 3. Shadow PTE / KVA-Shadow Forced XD Bit Writes
+# ---------------------------------------------------------------------------
+
+[patch.shadow_pte_xd]
+title        = "NOP forced XD bit writes in shadow PTE & KVA-shadow routines"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1703 - 22H2 / Cobalt 21390-22000 (x86)"
+why = """
+MiWritePteShadow, MiInitializeSharedUserData, and inlined KVA-shadow PTE paths
+set bit 63 via `or reg, 0x80000000` / `or eax, 0x80000000` directly on PTE high DWORDs.
+"""
+match        = "all"
+variant_mode = "all"
+
+[[patch.shadow_pte_xd.variant]]
+label = "Inline short-jump shadow PTE (1703-22H2)"
+find  = "83 C8 00 74 28 @xd[ 81 CA 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.shadow_pte_xd.variant]]
+label = "INIT shadow PTE write (1809)"
+find  = "0B C7 74 38 ..[4..16] @xd[ 0D 00 00 00 80 ] EB 29"
+nop   = ["xd"]
+
+[[patch.shadow_pte_xd.variant]]
+label = "KVA-shadow PTE write preceding fs:[0x124] Process->KvaShadow check"
+find = """
+  @xd[ ( 81 C8/F8 00 00 00 80 | 0D 00 00 00 80 ) ]
+  ..[0..2]
+  ( EB ?? | E9 ??*4 )
+  64 A1 24 01 00 00                 # mov eax, fs:[0x124]
+  8B 80 80 00 00 00                 # mov eax, [eax+0x80]
+  F7 80                             # test dword ptr [eax+...], ...
+"""
+nop = ["xd"]
+
+[[patch.shadow_pte_xd.variant]]
+label = "KVA-shadow PTE write following fs:[0x124] Process->KvaShadow check"
+find = """
+  64 A1 24 01 00 00                 # mov eax, fs:[0x124]
+  8B 80 80 00 00 00                 # mov eax, [eax+0x80]
+  F7 80 ??*8
+  ( 74 ?? | 0F 84 ??*4 )
+  ..[0..16]
+  @xd[ ( 81 C8/F8 00 00 00 80 | 0D 00 00 00 80 ) ]
+"""
+nop = ["xd"]
+
+[patch.shadow_pte_pgo_xd]
+title    = "NOP PGO-inlined KVA-shadow PTE XD writes (protecting MMPFN.PteAddress)"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1809 - 22H2 (x86)"
+caveats  = """
+Must NEVER match `mov reg, [reg+4]; or reg, 0x80000000` (8B [48..4F] 04), because
+x86 PAE Windows reconstructs MMPFN.PteAddress bit 31 that way; NOPing it corrupts
+PFN/pool structures and causes IRQL_NOT_LESS_OR_EQUAL BSODs.
+"""
+why = """
+Matches ~90 PGO-inlined KVA-shadow PTE builder sites while excluding any site
+immediately preceded by `8B [48..4F] 04` (`mov reg, [reg+4]`).
+"""
+match = "all"
+find = """
+  ( 83 E0 01 | 23 ( C1 | C3 | C7 ) )
+  ..[0..4]
+  83 C8 00
+  ..[0..10]
+  ( 74 ?? | 75 05 EB ?? | 0F 84 ??*4 )
+  ..[0..14]
+  @xd[ ( 81 C8/F8 00 00 00 80 | 0D 00 00 00 80 ) ]
+"""
+require_after = "( E9 | EB | 33 C0 8B | 8B 44 24 | 8B 5D | 89 [40..7F] 04 90 | 8A 45 )"
+exclude_before = [
+  { mark = "xd", distance = 3, pattern = "8B [48..4F] 04" },
+]
+nop = ["xd"]
+
+# ---------------------------------------------------------------------------
+# 4. Shifted XD Bit & KUSER_SHARED_DATA PTE XD Writes
+# ---------------------------------------------------------------------------
+
+[patch.shld_nx]
+title    = "Clear shifted NX bit (0xFF800000 -> 0xFF000000 before shld edx, eax, 8)"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1803 - 22H2 (x86)"
+why = """
+In MiProtectSharedUserPage and other PTE constructors, the compiler loads
+0xFF800000 into edx and shifts left by 8 via `shld edx, eax, 8` (leaving bit 31 = 1).
+Changing 0xFF800000 to 0xFF000000 shifts all 8 high bits out, leaving bit 31 = 0.
+"""
+match = "all"
+find = """
+  81 CA 00 00 @bit[ 80 ] FF         # or edx, 0xFF800000 -> 0xFF000000
+  ..[0..12]
+  0F A4 C2 08                       # shld edx, eax, 8
+"""
+write.bit = "00"
+
+[patch.kuser_shared_data_xd]
+title        = "NOP KUSER_SHARED_DATA (0xC07FEF84) PTE XD bit 63 write"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1507 - 1709 (x86)"
+why          = "Prevents MiProtectSharedUserPage from setting bit 63 on KUSER_SHARED_DATA's PTE (0xC07FEF84)."
+match        = "first"
+variant_mode = "first"
+
+[[patch.kuser_shared_data_xd.variant]]
+label = "MiProtectSharedUserPage (1709)"
+find  = "@xd[ 81 CA 00 00 00 80 ] 66 89 9D ??*4 ..[0..48] 89 15 84 EF 7F C0"
+nop   = ["xd"]
+
+[[patch.kuser_shared_data_xd.variant]]
+label = "MiProtectSharedUserPage (1703)"
+find  = "81 C9 00 01 00 00 89 9D ??*4 @xd[ 0B D7 ] 66 89 9D ??*4 ..[0..48] 89 15 84 EF 7F C0"
+nop   = ["xd"]
+
+[[patch.kuser_shared_data_xd.variant]]
+label = "MiProtectSharedUserPage (1507-1607)"
+find  = "A1 ??*4 @xd[ 81 CA 00 00 00 80 ] 8B 0D ??*4 F7 D0 F7 D1 23 C2 23 CE ..[0..32] A3 84 EF 7F C0"
+nop   = ["xd"]
+
+# ---------------------------------------------------------------------------
+# 5. PAE Recursive Self-Map PDE (0xC0603018) XD Bit Suppression
+# ---------------------------------------------------------------------------
+
+[patch.selfmap_pde_xd]
+title        = "NOP inline recursive self-map PDE (0xC0603018) XD bit writes"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1507 - 22H2 (x86)"
+why = """
+Windows 10 explicitly sets bit 63 (0x80000000) when writing the PAE recursive
+self-map PDE at 0xC0603018 (PDE[0x303], mapping 0xC0600000..0xC07FFFFF). On CPUs
+without NX, setting bit 63 on 0xC0603018 turns every PDE access into an immediate
+recursive #PF (RSVD) -> #DF double fault.
+"""
+match        = "all"
+variant_mode = "all"
+
+[[patch.selfmap_pde_xd.variant]]
+label = "SelfMapPdeCmp (1709-22H2)"
+find = """
+  ( 81 F8/F8 | 3D ) 18 30 60 C0     # cmp reg/eax, 0xC0603018
+  75 ??                             # jne +disp8
+  ..[0..10]
+  @xd[ ( 81 C8/F8 00 00 00 80 | 81 48/F8 ?? 00 00 00 80 | 81 4C 24 ?? 00 00 00 80 ) ]
+  EB ??                             # jmp +disp8
+"""
+nop = ["xd"]
+
+[[patch.selfmap_pde_xd.variant]]
+label = "SelfMapPdeInit (1507-1709)"
+find = """
+  B8/F8 18 30 60 C0                 # mov reg, 0xC0603018
+  ..[0..20]
+  1C 30 60 C0
+  ..[0..8]
+  @xd[ 81 C8/F8 00 00 00 80 ]
+"""
+nop = ["xd"]
+
+[[patch.selfmap_pde_xd.variant]]
+label = "SelfMapPdeLegacy (1507-1607)"
+find = """
+  81 BD ??*4 18 30 60 C0            # cmp [ebp-disp32], 0xC0603018
+  75 0E                             # jne +0x0E
+  F7 D0                             # not eax
+  @xd[ 81 C8/F8 00 00 00 80 ]       # or reg, 0x80000000 -> NOP
+  F7 D2                             # not edx
+"""
+nop = ["xd"]
+
+[patch.selfmap_pde_cold_xd]
+title    = "NOP PGO cold-block recursive self-map PDE (0xC0603018) XD bit writes"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1709 - 22H2 (x86)"
+why      = "Follows `cmp reg, 0xC0603018; je rel32` into PGO cold blocks that start with `or reg/mem, 0x80000000`."
+match    = "all"
+find = """
+  ( 81 F8/F8 | 3D ) 18 30 60 C0     # cmp reg/eax, 0xC0603018
+  0F 84 @rel[ ??*4 ]                # je rel32 -> cold block
+"""
+follow_rel32 = { mark = "rel", window = 10, at_start = true, find = "@xd[ ( 81 C8/F8 00 00 00 80 | 81 48/F8 ?? 00 00 00 80 | 81 4C 24 ?? 00 00 00 80 ) ]" }
+nop = ["xd"]
+
+# ---------------------------------------------------------------------------
+# 6. Memory Manager (Mi*) Verified PTE / PDE XD Bit Writes
+# ---------------------------------------------------------------------------
+
+[patch.mm_pte_xd]
+title        = "NOP verified Memory Manager (Mi*) PTE/PDE XD bit 63 writes"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1703 - 22H2 / Cobalt 21390-22000 (x86)"
+caveats      = "Only matches verified PTE/PDE builders; never matches generic MMPFN.PteAddress reconstruction."
+why          = "Suppresses hardcoded `or reg, 0x80000000` PTE/PDE writers in MiMarkBootKernelStack, MiPerformSafePdeWrite, MiAllocateWsle, MiWritePte*, and MiBuildSectionPte."
+match        = "all"
+variant_mode = "all"
+
+[[patch.mm_pte_xd.variant]]
+label = "MiMarkBootKernelStack"
+find  = "83 ( C8 | CB ) 62 @xd[ 81 C9 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "MiPerformSafePdeWrite"
+find  = "C2 0C 00 @xd[ 81 C9 00 00 00 80 ] EB ?? 83 CB 04 EB ??"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "ShadowPteEcx (MiAllocateWsle / MiMakePageAvoidRead)"
+find  = "83 C8 00 74 [20..30] ..[1..6] @xd[ 81 C9 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "MiAllocateWsle[edi] (1803/1903/22H2)"
+find  = "8B 7D 1C @xd[ 81 CF 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "MiWritePte64 (1809)"
+find  = "8B 4D FC 8B 45 F8 @xd[ 81 C9 00 00 00 80 ] 89 45 F0 89 4D F4 90 89 07"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "MiWritePte64 (1709)"
+find  = "8B 4D FC @xd[ 81 C9 00 00 00 80 ] 8B 45 F8 8B D6 89 07 ..[0..12] 89 4F 04"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "MiWritePteKvaShadow (1809)"
+find  = "F7 80 ??*2 00 00 00 10 00 00 74 06 @xd[ 81 C8/F8 00 00 00 80 ] 89 [40..7F] 04 90 89"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "MiBuildSectionPte (1809-22000)"
+find  = "F6 ( C2 | C3 ) 02 74 06 @xd[ 81 C9 00 00 00 80 ] F6 ( C2 | C3 ) 04 74 03 83 C8 04 90 89 ( 06 | 07 ) 89 ( 4E | 4F ) 04"
+nop   = ["xd"]
+
+[[patch.mm_pte_xd.variant]]
+label = "MiBuildSectionPte (21390+)"
+find  = "74 03 83 CE 20 85 C0 74 06 @xd[ 81 C9 00 00 00 80 ] 85 DB 74 03 83 CE 04"
+nop   = ["xd"]
+
+[patch.wsle_cold_xd]
+title    = "NOP MiAllocateWsle cold-block Prototype/System-Cache XD bit 63 writes"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1607 - 1903 (x86)"
+why      = "Follows WsleFlags == 2 branches in MiAllocateWsle into cold blocks that set bit 63 on the PTE high DWORD."
+match    = "all"
+find = """
+  83 E0/F8 01                       # and reg, 1
+  ( 83 C8/F8 00 | 0B [C0..FF] )
+  ..[0..24]
+  ( 80 F8/F8 02 | 3C 02 )           # cmp reg8/al, 2 (WsleFlags == 2)
+  0F 84 @rel[ ??*4 ]                # je rel32 -> cold block
+"""
+follow_rel32 = { mark = "rel", window = 24, at_start = false, find = "@xd[ ( 81 C8/F8 00 00 00 80 | 0D 00 00 00 80 ) ]" }
+nop = ["xd"]
+
+# ---------------------------------------------------------------------------
+# 7. Optional QEMU GDB Debug Loop
+# ---------------------------------------------------------------------------
+
+[patch.debug_loop]
+title          = "Stall KeBugCheckEx with EB FE for QEMU GDB debugging"
+option         = "debug_loop"
+option_aliases = ["enable_debug"]
+enabled        = false
+required       = false
+why            = "Delegates to shared ntoskrnl/debug_loop.popf when debug_loop=true."
+include_popf   = "debug_loop.popf"
+
+[patch.restore_early_bugcheck]
+title          = "Restore Phase -1 early boot bugcheck display in ntoskrnl.exe"
+option         = "restore_early_bugcheck"
+enabled        = false
+required       = false
+why            = "Delegates to shared/early_bugcheck.popf when restore_early_bugcheck=true."
+include_popf   = "../shared/early_bugcheck.popf"

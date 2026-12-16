@@ -1,0 +1,294 @@
+popf_version = 1
+id           = "winload.nx"
+legacy_name  = "winload_nx"
+title        = "Windows Boot Loader (x86) — NX / EFER.NXE / PTE XD & CI Bypass"
+summary      = "Disables NX initialization, EFER.NXE WRMSRs, PTE bit-63 writes, and optional CI validation in 32-bit winload/winresume."
+group        = "Windows 10 (NX)"
+arch         = "x86"
+targets      = [
+  "Windows/System32/boot/winload.exe",
+  "Windows/System32/winload.exe",
+  "Windows/System32/boot/winresume.exe",
+  "Windows/System32/winresume.exe",
+]
+
+# ---------------------------------------------------------------------------
+# 1. BlpLibraryParameters LF_ENABLE_NX Flag Bypass (Win10 1703 - 22H2)
+# ---------------------------------------------------------------------------
+
+[patch.nx_library_flag]
+title        = "Clear LF_ENABLE_NX (0x10000) in OslMain BlpLibraryParameters"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1703 - 22H2 (x86)"
+why = """
+In OslMain, winload sets library initialization flags including bit 16 (0x10000 =
+LF_ENABLE_NX). Clearing that bit causes ArchInitializeProcessorFeatures to skip
+MSR 0x1A0 / IA32_EFER.NXE configuration, ArchRestoreProcessorFeatures to skip
+restoring EFER, and BlpArchQueryCurrentAddressSpace / ArchFilterPage to stop
+setting bit 63 (XD) on page-table entries.
+"""
+match        = "first"
+variant_mode = "first"
+
+[[patch.nx_library_flag.variant]]
+label = "mov [esp+..], 0x1A014 -> 0x0A014 (1904x / 2004-22H2)"
+find  = "C7 ( 44 | 45 ) ..[1..2] 14 A0 @nx[ 01 ] 00"
+write.nx = "00"
+
+[[patch.nx_library_flag.variant]]
+label = "or [esp+..], 0x1A000 -> 0x0A000 (1803-1903)"
+find  = "81 4C 24 ?? 00 A0 @nx[ 01 ] 00"
+write.nx = "00"
+
+[[patch.nx_library_flag.variant]]
+label = "or ecx, 0x1A000 -> 0x0A000 (1709 winload)"
+find  = "F3 A5 ..[0..12] 81 C9 00 A0 @nx[ 01 ] 00"
+write.nx = "00"
+
+[[patch.nx_library_flag.variant]]
+label = "or eax, 0x1A000 -> 0x0A000 (1703 / 1709 winresume)"
+find  = "F3 A5 8B 44 24 ?? 0D 00 A0 @nx[ 01 ] 00"
+write.nx = "00"
+
+# ---------------------------------------------------------------------------
+# 1b. Legacy Win10 1507 - 1607 Direct OslpMain / RmMain EFER.NXE Bypass
+# ---------------------------------------------------------------------------
+
+[patch.legacy_direct_efer]
+title    = "Bypass legacy 1507-1607 direct OslpMain/RmMain EFER.NXE MSR setup"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1507 - 1607 (x86)"
+why = """
+Windows 10 1507-1607 has no LF_ENABLE_NX flag and directly calls Archx86ReadMsr /
+Archx86WriteMsr on IA32_MISC_ENABLE (0x1A0) and IA32_EFER (0xC0000080). Extending
+the short `jne` jump into an unconditional `jmp` past the EFER block skips both.
+"""
+op = "winload_legacy_efer_skip"
+
+[patch.legacy_efer_restore]
+title    = "NOP legacy 1507-1607 error-path EFER.NXE restore sequence"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1507 - 1607 (x86)"
+why      = "Prevents the 1507-1607 error-return path from reading/writing IA32_EFER (0xC0000080)."
+match    = "first"
+find = """
+  ( BE | BF ) 80 00 00 C0           # mov esi/edi, 0xC0000080 (IA32_EFER)
+  8B ( CE | CF )                    # mov ecx, esi/edi
+  ..[0..24]
+  @restore[
+    E8 ??*4                         # call Archx86ReadMsr
+    ( 83 F2 00 | 33 D3 )            # xor edx, 0 | xor edx, ebx
+    35 00 08 00 00                  # xor eax, 0x800
+    52 50 ( 56 | 57 )               # push edx; push eax; push esi/edi
+    E8 ??*4                         # call Archx86WriteMsr
+  ]
+"""
+nop = ["restore"]
+
+# ---------------------------------------------------------------------------
+# 2. Defensive EFER WRMSR Fallback NOPs
+# ---------------------------------------------------------------------------
+
+[patch.msr_init_inline]
+title    = "NOP inline EFER.NXE WRMSR (ArchInitializeProcessorFeatures / HiberResume)"
+option   = "patch_msr_fallback"
+enabled  = true
+required = false
+applies  = "Windows 8 / 8.1 winresume & Windows 10 1809 - 22H2 (x86)"
+why      = "Defensive fallback NOPing `wrmsr` (0F 30) after `or eax, 0x800` to prevent #GP / triple-fault on non-NX CPUs."
+match    = "all"
+find = """
+  0D 00 08 00 00                    # or eax, 0x800 (EFER.NXE)
+  ..[0..15]
+  @wrmsr[ 0F 30 ]                   # wrmsr -> NOP
+"""
+nop = ["wrmsr"]
+
+[patch.msr_init_helper]
+title    = "NOP helper Archx86WriteMsr(EFER) init sequence"
+option   = "patch_msr_fallback"
+enabled  = true
+required = false
+applies  = "Windows 10 1703 - 1803 (x86)"
+why      = "Defensive fallback NOPing the Archx86WriteMsr(0xC0000080, EFER|0x800) call sequence."
+match    = "all"
+find = """
+  BE 80 00 00 C0                    # mov esi, 0xC0000080
+  ..[0..40]
+  @call[
+    52                              # push edx
+    0D 00 08 00 00                  # or eax, 0x800
+    50 ( 56 | 57 )                  # push eax; push esi/edi
+    E8 ??*4                         # call Archx86WriteMsr
+  ]
+"""
+nop = ["call"]
+
+[patch.msr_restore_inline]
+title    = "NOP inline ArchRestoreProcessorFeatures EFER WRMSR"
+option   = "patch_msr_fallback"
+enabled  = true
+required = false
+applies  = "Windows 10 1809 - 22H2 (x86)"
+why      = "Defensive fallback NOPing `wrmsr` after `and eax, ~0x800` in ArchRestoreProcessorFeatures."
+match    = "all"
+find = """
+  25 FF F7 FF FF                    # and eax, ~0x800
+  @wrmsr[ 0F 30 ]                   # wrmsr -> NOP
+"""
+nop = ["wrmsr"]
+
+[patch.msr_restore_helper]
+title    = "NOP helper Archx86WriteMsr(EFER) restore sequence"
+option   = "patch_msr_fallback"
+enabled  = true
+required = false
+applies  = "Windows 10 1703 - 1803 (x86)"
+why      = "Defensive fallback NOPing the Archx86WriteMsr(0xC0000080, EFER&~0x800) restore call."
+match    = "all"
+find = """
+  BE 80 00 00 C0                    # mov esi, 0xC0000080
+  ..[0..24]
+  @call[
+    52                              # push edx
+    25 FF F7 FF FF                  # and eax, ~0x800
+    50 ( 56 | 57 )                  # push eax; push esi/edi
+    E8 ??*4                         # call Archx86WriteMsr
+  ]
+"""
+nop = ["call"]
+
+# ---------------------------------------------------------------------------
+# 3. Code Integrity Validation Filter Bypass (Optional)
+# ---------------------------------------------------------------------------
+
+[patch.ci_filter]
+title        = "Bypass ImgpFilterValidationFailure / ImgpValidateImageHash (STATUS_SUCCESS)"
+option       = "patch_ci_filter"
+enabled      = false
+required     = false
+applies      = "Windows 8.0 - 11 x86 (winload only; disable for winresume)"
+why = """
+Replaces ImgpFilterValidationFailure's prologue with `xor eax, eax; ret 4` (Win8.1+
+__fastcall with 1 stack arg) or `ret 8` (Win8.0 __stdcall with 2 stack args),
+forcing STATUS_SUCCESS so patched ntoskrnl.exe boots without pressing F8.
+Includes Win8.0/8.1 ImgpValidateImageHash fallbacks for servicing variants.
+"""
+match        = "unique"
+variant_mode = "first"
+
+[[patch.ci_filter.variant]]
+label = "ImgpFilterValidationFailure (Win10 1803+ / Cobalt)"
+find  = "@pro[ 8B FF 55 8B EC ] 51 51 53 56 8B F2 89 4D FC 57 33 FF 8B DE 81 FE 28 04 00 C0"
+write.pro = "31 C0 C2 04 00"        # xor eax, eax; ret 4
+
+[[patch.ci_filter.variant]]
+label = "ImgpFilterValidationFailure (Win10 1709)"
+find  = "@pro[ 8B FF 55 8B EC ] 51 51 53 56 8B F2 33 DB BA 28 04 00 C0 89 75 FC 57 8B F9 3B F2 74 08 81 FE 05 06 00 C0"
+write.pro = "31 C0 C2 04 00"
+
+[[patch.ci_filter.variant]]
+label = "ImgpFilterValidationFailure (Win10 1507-1703)"
+find  = "@pro[ 8B FF 55 8B EC ] 83 EC 50 53 56 8B F2 33 DB BA 28 04 00 C0 89 75 F8 89 5D F4 57 8B F9 3B F2 74 08 81 FE 05 06 00 C0"
+write.pro = "31 C0 C2 04 00"
+
+[[patch.ci_filter.variant]]
+label = "ImgpFilterValidationFailure (Win8.1)"
+find  = "@pro[ 8B FF 55 8B EC ] 83 EC 50 53 56 8B F2 33 DB 89 75 F4 89 5D F8 57 8B F9 81 FE 28 04 00 C0 75 25 F6 45 08 20 74 1F"
+write.pro = "31 C0 C2 04 00"
+
+[[patch.ci_filter.variant]]
+label = "ImgpFilterValidationFailure (Win8.0)"
+find  = "@pro[ 8B FF 55 8B EC ] 83 EC 48 53 56 8B 75 08 33 DB 89 5D FC 81 FE 28 04 00 C0 75 25 F6 45 0C 20 74 1F"
+write.pro = "31 C0 C2 08 00"        # xor eax, eax; ret 8
+
+[[patch.ci_filter.variant]]
+label = "ImgpValidateImageHash (Win8.0 fallback)"
+find  = "@pro[ 8B FF 55 8B EC ] 81 EC D8 00 00 00 53 56 57 8B F0 E8 ??*4"
+write.pro = "33 C0 C2 14 00"        # xor eax, eax; ret 0x14
+
+[[patch.ci_filter.variant]]
+label = "ImgpValidateImageHash (Win8.1 fallback)"
+find  = "@pro[ 8B FF 55 8B EC ] 81 EC DC 00 00 00 53 33 C0 89 55 F0 56 8A F8 89 4D F8 8A D8 89 45 F4 57 88 7D FF 88 5D FE E8 ??*4"
+write.pro = "33 C0 C2 18 00"        # xor eax, eax; ret 0x18
+
+# ---------------------------------------------------------------------------
+# 4. PTE / PDE XD Bit (Bit 63) Suppression
+# ---------------------------------------------------------------------------
+
+[patch.pte_map_physical_xd]
+title        = "NOP MmPaepMapPhysicalAddress PTE XD bit 63 write"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1507 - 22H2 (x86)"
+why = """
+Winload unconditionally sets bit 63 (0x80000000 in high DWORD) on read-only and
+data PTEs. On CPUs without NX, bit 63 is reserved in PAE mode and triggers #PF
+(error 0x000A, RSVD violation) as soon as the kernel touches KUSER_SHARED_DATA.
+"""
+match        = "first"
+variant_mode = "first"
+
+[[patch.pte_map_physical_xd.variant]]
+label = "MmPaepMapPhysicalAddress (1803-22H2, je +6)"
+find  = "F7 C1 00 04 00 00 74 06 @xd[ 81 CA 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.pte_map_physical_xd.variant]]
+label = "MmPaepMapPhysicalAddress (1803-22H2, je +0xB)"
+find  = "F7 C1 00 04 00 00 74 0B @xd[ 81 CA 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.pte_map_physical_xd.variant]]
+label = "MmPaepMapPhysicalAddress (1703-1709)"
+find  = "F7 C1 00 04 00 00 74 0B 8B 07 @xd[ 81 4F 04 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.pte_map_physical_xd.variant]]
+label = "MmPaepMapPhysicalAddress (1507-1607)"
+find  = "F7 C1 00 04 00 00 74 07 @xd[ 81 4F 04 00 00 00 80 ]"
+nop   = ["xd"]
+
+[patch.pte_set_attr_xd]
+title        = "NOP MmPaeSetVirtualAddressRangeAttributes PTE XD bit 63 write"
+option       = "patch_nx"
+enabled      = true
+required     = false
+applies      = "Windows 10 1507 - 22H2 (x86)"
+why          = "Prevents MmPaeSetVirtualAddressRangeAttributes from setting reserved PAE bit 63 on mapped ranges."
+match        = "first"
+variant_mode = "first"
+
+[[patch.pte_set_attr_xd.variant]]
+label = "MmPaeSetVirtualAddressRangeAttributes (1809-22H2)"
+find  = "83 22 FD @xd[ 81 4A 04 00 00 00 80 ]"
+nop   = ["xd"]
+
+[[patch.pte_set_attr_xd.variant]]
+label = "MmPaeSetVirtualAddressRangeAttributes (1507-1511)"
+find  = "83 21 FD 89 41 04 @xd[ 81 49 04 00 00 00 80 ]"
+nop   = ["xd"]
+
+[patch.pte_build_tables_xd]
+title    = "NOP OslpBuildPageTables initial PAE PTE XD bit 63 write"
+option   = "patch_nx"
+enabled  = true
+required = false
+applies  = "Windows 10 1809 - 22H2 (x86)"
+why      = "Prevents OslpBuildPageTables from setting reserved PAE bit 63 while constructing initial kernel page tables."
+match    = "first"
+find = """
+  F6 [40..47] 04 01                 # test byte ptr [reg+4], 1
+  89 ( 45 | 7D ) ??                 # mov [ebp-..], reg
+  89 4D ??                          # mov [ebp-..], ecx
+  74 0C                             # je +0x0C
+  @xd[ 81 C9 00 00 00 80 ]          # or ecx, 0x80000000 -> NOP
+"""
+nop = ["xd"]

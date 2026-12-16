@@ -1,0 +1,35 @@
+popf_version      = 1
+id                = "setup.win8_winsetup"
+legacy_name       = "win8_winsetup"
+title             = "Windows 8 / 8.1 Setup Engine (x86) — Minimum RAM Bypass"
+summary           = "Bypasses CheckStagingMemoryRequirements in 32-bit Windows 8 / 8.1 winsetup.dll."
+group             = "Windows 8 / 8.1"
+arch              = "x86"
+require_any_match = true
+allow_skip        = true
+strict_checksum   = false
+targets           = ["sources/winsetup.dll"]
+
+[patch.bypass_ram]
+title    = "NOP CheckStagingMemoryRequirements RAM floor comparisons"
+option   = "bypass_ram"
+enabled  = true
+required = false
+applies  = "Windows 8.0 / 8.1 x86 (auto-skips on Windows 10 x86 winsetup.dll)"
+why = """
+In CheckStagingMemoryRequirements, winsetup.dll compares the 64-bit available RAM
+(high dword in ebx, low dword in esi) against the minimum requirement and jumps to
+the insufficient-memory return path (`xor eax, eax`). NOPing both `jb` jumps forces
+the function to always return TRUE (1).
+"""
+match = "first"
+anchor.string_xref = { text = "CheckStagingMemoryRequirements", encoding = "utf16", scope = "func_body", max_back = 0x200, max_fwd = 0x500 }
+find = """
+  3B 5D ??                          # cmp ebx, [ebp-xx] (high dword)
+  @j1[ 72 0B ]                      # jb .insufficient -> NOP
+  77 04                             # ja .sufficient
+  3B F1                             # cmp esi, ecx      (low dword)
+  @j2[ 72 05 ]                      # jb .insufficient -> NOP
+  33 C0 40 EB 02 33 C0              # xor eax,eax; inc eax; jmp +2; xor eax,eax
+"""
+nop = ["j1", "j2"]

@@ -1,0 +1,65 @@
+popf_version = 1
+id           = "drivers.refs_cache"
+legacy_name  = "refs_cache"
+title        = "ReFS Driver — 64-Byte Cache-Line Fallback"
+summary      = "Forces refs.sys's built-in 64-byte cache-line fallback for CPUs with CPUID max leaf < 4."
+group        = "Windows 10 (NX)"
+arch         = "x86"
+targets      = ["Windows/System32/drivers/refs.sys"]
+
+[patch.force_default_cache_line]
+title    = "Force built-in 64-byte cache-line fallback"
+option   = "force_default_cache_line"
+enabled  = true
+required = false
+applies  = "Windows 10 1803 - 22H2 / Cobalt 21390-22000 (x86)"
+why = """
+In ntoskrnl.exe, KiSetCacheInformationIntel only populates Prcb->Cache descriptors
+when CPUID.00h:EAX >= 4 (Deterministic Cache Parameters). On older Intel CPUs such
+as Pentium M Banias or Pentium 4 Willamette/Northwood (CPUID.00h:EAX == 2),
+Prcb->CacheCount remains 0.
+
+When refs.sys loads during boot, its initialization queries
+KeQueryLogicalProcessorRelationship(RelationCache). Receiving 0 cache entries causes
+initialization to fail with STATUS_UNSUCCESSFUL (0xC0000001) and jump to RefsUnload,
+which calls ExDeleteResourceLite on an uninitialized ERESOURCE -> BSOD
+IRQL_NOT_LESS_OR_EQUAL (CR2=0x00000004).
+
+Immediately after that call site, refs.sys already has a built-in fallback setting
+cacheLineShift = 6 and cacheLineSize = 64 (0x40), matching physical 64-byte cache
+lines. Turning `je default_64` (74) into `jmp default_64` (EB) always takes that path.
+"""
+match        = "unique"
+variant_mode = "first"
+
+[[patch.force_default_cache_line.variant]]
+label = "refs.sys cache-line fallback (Win10 1803-22H2: 74 06 -> EB 06)"
+find = """
+  A1 ??*4                           # mov eax, [g_QueryCacheLineFn]
+  85 C0                             # test eax, eax
+  @jcc[ 74 ] 06                     # je  +6 (default_64)
+  FF D0                             # call eax
+  8B D8                             # mov ebx, eax
+  EB 14                             # jmp +0x14 (after_default)
+  C7 05 ??*4 06 00 00 00            # mov [g_CacheLineShift], 6
+  C7 05 ??*4 40 00 00 00            # mov [g_CacheLineSize], 0x40
+"""
+write.jcc = "EB"                    # jmp +6 (always use 64-byte default)
+
+[[patch.force_default_cache_line.variant]]
+label = "refs.sys cache-line fallback (Cobalt 21390/22000: 74 13 -> EB 13)"
+find = """
+  A1 ??*4                           # mov eax, [g_QueryCacheLineFn]
+  85 C0                             # test eax, eax
+  @jcc[ 74 ] 13                     # je  +0x13 (default_64)
+  FF D0                             # call eax
+  8B F0                             # mov esi, eax
+  85 F6                             # test esi, esi
+  79 1F                             # jns +0x1F
+  E8 ??*4                           # call RefsCleanup
+  8B C6                             # mov eax, esi
+  5F 5E 59 C3                       # pop edi; pop esi; pop ecx; ret
+  C7 05 ??*4 06 00 00 00            # mov [g_CacheLineShift], 6
+  C7 05 ??*4 40 00 00 00            # mov [g_CacheLineSize], 0x40
+"""
+write.jcc = "EB"                    # jmp +0x13 (always use 64-byte default)

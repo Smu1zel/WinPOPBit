@@ -1,0 +1,119 @@
+popf_version      = 1
+id                = "setup.win11_setupcompat"
+legacy_name       = "win11_setupcompat"
+title             = "Windows 11 Setup Compatibility Engine (x64) — Hardware Requirement Bypasses"
+summary           = "Stubs UEFI, Secure Boot, TPM, CPU FMS, and LabConfig checks in setupcompat.dll for New Setup UI & upgrades."
+group             = "Windows 11 (SSE4.2)"
+arch              = "x64"
+require_any_match = true
+strict_checksum   = false
+targets           = ["sources/setupcompat.dll"]
+
+[patch.host_is_uefi_firmware]
+title    = "Stub HostIsUEFIFirmware -> *rdx = 1, S_OK"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+"
+why      = "Only called by HostIsUEFICompliantCheckerImpl — safe for Legacy BIOS MBR installs while bypassing the UEFI check."
+anchor.string_xref = { text = "ConX::Compatibility::CSystemAbstraction::HostIsUEFIFirmware", encoding = "utf16", exact = false, scope = "func_entry" }
+stub = """
+  48 85 D2                          # test rdx, rdx
+  75 06                             # jnz +6
+  B8 57 00 07 80                    # mov eax, 0x80070057 (E_INVALIDARG)
+  C3                                # ret
+  C7 02 01 00 00 00                 # mov dword ptr [rdx], 1
+  33 C0 C3                          # xor eax, eax (S_OK); ret
+"""
+
+[patch.host_is_uefi_disk_layout]
+title    = "Stub HostIsUEFIDiskLayout -> *rdx = 1, S_OK"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+"
+why      = "Allows Legacy BIOS / MBR disk layouts to pass the Setup compatibility check."
+anchor.string_xref = { text = "ConX::Compatibility::CSystemAbstraction::HostIsUEFIDiskLayout", encoding = "utf16", exact = false, scope = "func_entry" }
+stub = """
+  48 85 D2 75 06 B8 57 00 07 80 C3
+  C7 02 01 00 00 00 33 C0 C3
+"""
+
+[patch.secure_boot_check]
+title    = "Stub SecureBootCheck -> *r8 = 0, *r9 = 0, S_OK"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+"
+why      = "Sets *r8 (isBlocking) = 0 and *r9 = 0, returning S_OK so Secure Boot never blocks Setup."
+anchor.string_xref = { text = "ConX::Compatibility::CSystemAbstraction::SecureBootCheck", encoding = "utf16", exact = false, scope = "func_entry" }
+stub = """
+  4D 85 C0 74 07                    # test r8, r8; jz +7
+  41 C7 00 00 00 00 00              # mov dword ptr [r8], 0
+  4D 85 C9 74 07                    # test r9, r9; jz +7
+  41 C7 01 00 00 00 00              # mov dword ptr [r9], 0
+  33 C0 C3                          # xor eax, eax (S_OK); ret
+"""
+
+[patch.tpm_version_compliant]
+title    = "Stub IsTPMVersionCompliant -> *rdx = 1, S_OK"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2 - 26300+"
+why      = "Reports TPM 2.0 compliance to Setup compatibility engine."
+anchor.string_xref = { text = "ConX::Compatibility::CSystemAbstraction::IsTPMVersionCompliant", encoding = "utf16", exact = false, scope = "func_entry" }
+stub = """
+  48 85 D2 75 06 B8 57 00 07 80 C3
+  C7 02 01 00 00 00 33 C0 C3
+"""
+
+[patch.is_bypass_reg_key_set]
+title    = "Stub IsBypassRegKeySet -> return TRUE"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2 - 26300+"
+why      = "Reports that hardware requirement bypass registry keys are set."
+anchor.string_xref = { text = "IsBypassRegKeySet", encoding = "utf16", exact = false, scope = "func_entry" }
+stub = """
+  B8 01 00 00 00                    # mov eax, 1 (TRUE)
+  C3                                # ret
+"""
+
+[patch.is_labconfig_bypass_set]
+title    = "Stub IsLabConfigBypassSet -> *rdx = 1, S_OK"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2 - 26300+"
+why      = "Located via UTF-16LE string 'SYSTEM\\Setup\\LabConfig'; reports LabConfig bypass active."
+anchor.string_xref = { text = "SYSTEM\\Setup\\LabConfig", encoding = "utf16", exact = false, scope = "func_entry" }
+stub = """
+  48 85 D2 75 06 B8 57 00 07 80 C3
+  C7 02 01 00 00 00 33 C0 C3
+"""
+
+[patch.cpu_fms_compliant_21h2]
+title    = "Stub IsCpuFmsCompliant (21H2 ABI: BOOL* out in r8)"
+enabled  = true
+required = false
+applies  = "Windows 11 21H2"
+why = """
+On Windows 11 21H2, CSystemAbstraction::IsCpuFmsCompliant(this, ctx, BOOL* out)
+receives its output pointer in r8 (`lea r8, [rsp+...]` = 4C 8D 44/84 24 at caller).
+"""
+anchor.string_xref = { text = "ConX::Compatibility::CSystemAbstraction::IsCpuFmsCompliant", encoding = "utf16", exact = false, scope = "func_entry", caller_has = "4C 8D ( 44 | 84 ) 24" }
+stub = """
+  4D 85 C0 75 06 B8 57 00 07 80 C3  # if (!r8) return E_INVALIDARG
+  41 C7 00 01 00 00 00 33 C0 C3     # *r8 = 1; return S_OK
+"""
+
+[patch.cpu_fms_compliant_22h2_plus]
+title    = "Stub IsCpuFmsCompliant (22H2+ ABI: BOOL* out in rdx)"
+enabled  = true
+required = false
+applies  = "Windows 11 22H2 - 26300+"
+why = """
+On Windows 11 22H2+, CSystemAbstraction::IsCpuFmsCompliant(this, BOOL* out)
+receives its output pointer in rdx (`lea rdx, [rsp+...]` = 48 8D 54/94 24 at caller).
+"""
+anchor.string_xref = { text = "ConX::Compatibility::CSystemAbstraction::IsCpuFmsCompliant", encoding = "utf16", exact = false, scope = "func_entry", caller_not_has = "4C 8D ( 44 | 84 ) 24" }
+stub = """
+  48 85 D2 75 06 B8 57 00 07 80 C3  # if (!rdx) return E_INVALIDARG
+  C7 02 01 00 00 00 33 C0 C3        # *rdx = 1; return S_OK
+"""

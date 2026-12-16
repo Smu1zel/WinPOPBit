@@ -1,0 +1,94 @@
+popf_version = 1
+id           = "winload.ci_bypass"
+legacy_name  = "winload"
+title        = "Windows Boot Loader (x64) — Code Integrity & Boot Options Bypass"
+summary      = "Forces ImgpFilterValidationFailure to return STATUS_SUCCESS and preserves nointegritychecks/testsigning."
+group        = "Windows 11 (SSE4.2)"
+arch         = "x64"
+targets      = [
+  "Windows/System32/boot/winload.efi",
+  "Windows/System32/winload.efi",
+  "Windows/System32/boot/winload.exe",
+  "Windows/System32/winload.exe",
+]
+
+[patch.ci_filter]
+title    = "Bypass ImgpFilterValidationFailure (return STATUS_SUCCESS)"
+option   = "patch_ci_filter"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2+ (x64)"
+why = """
+ImgpFilterValidationFailure decides whether a signature / hash mismatch
+(0xC0000428 STATUS_INVALID_IMAGE_HASH or 0xC0000605 STATUS_IMAGE_CERT_EXPIRED)
+aborts booting ntoskrnl.exe. Overwriting its prologue (`mov rax, rsp`) with
+`xor eax, eax; ret` (31 C0 C3) forces STATUS_SUCCESS (0), allowing the patched
+kernel to boot normally without entering the F8 menu on every startup.
+"""
+match = "unique"
+find = """
+  @prolog[ 48 8B C4 ]               # mov rax, rsp
+  48 89 [40..78] ??                 # mov [rax+disp8], reg
+  48 89 [40..78] ??                 # mov [rax+disp8], reg
+  ..[4..40]
+  81 FA 28 04 00 C0                 # cmp edx, 0xC0000428 (STATUS_INVALID_IMAGE_HASH)
+  ..[2..10]
+  81 FA 05 06 00 C0                 # cmp edx, 0xC0000605 (STATUS_IMAGE_CERT_EXPIRED)
+"""
+write.prolog = """
+  31 C0                             # xor eax, eax (STATUS_SUCCESS)
+  C3                                # ret
+"""
+
+[patch.boot_options]
+title    = "NOP BlRemoveBootOption calls stripping nointegritychecks & testsigning"
+option   = "patch_boot_options"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2+ (x64)"
+why = """
+OslMain invokes BlRemoveBootOption back-to-back to strip two critical boot options
+before handing control to the kernel:
+  - 0x16000048: nointegritychecks (BcdLibraryBoolean_DisableIntegrityChecks)
+  - 0x260000E1: testsigning
+NOPing both 5-byte `call BlRemoveBootOption` instructions preserves these flags
+across normal reboots without requiring F8.
+"""
+match        = "first"
+variant_mode = "first"
+# Never skip past an already-NOPed BlRemoveBootOption call onto a subsequent E8 opcode
+exclude_before = [
+  { mark = "call1", distance = 14, pattern = "90*5" },
+  { mark = "call2", distance = 14, pattern = "90*5" },
+]
+
+[[patch.boot_options.variant]]
+label = "OslMain back-to-back BlRemoveBootOption(nointegritychecks + testsigning)"
+find = """
+  BA 48 00 00 16                    # mov edx, 0x16000048 (nointegritychecks)
+  ..[0..14]
+  @call1[ E8 ??*4 ]                 # call BlRemoveBootOption -> NOP
+  ..[0..59]
+  BA E1 00 00 26                    # mov edx, 0x260000E1 (testsigning)
+  ..[0..14]
+  @call2[ E8 ??*4 ]                 # call BlRemoveBootOption -> NOP
+"""
+nop = ["call1", "call2"]
+
+[[patch.boot_options.variant]]
+label = "BlRemoveBootOption(nointegritychecks) standalone fallback"
+find = """
+  BA 48 00 00 16                    # mov edx, 0x16000048 (nointegritychecks)
+  ..[0..14]
+  @call1[ E8 ??*4 ]                 # call BlRemoveBootOption -> NOP
+"""
+nop = ["call1"]
+
+[[patch.boot_options.variant]]
+label = "BlRemoveBootOption(testsigning) standalone fallback"
+find = """
+  BA E1 00 00 26                    # mov edx, 0x260000E1 (testsigning)
+  ..[0..14]
+  @call2[ E8 ??*4 ]                 # call BlRemoveBootOption -> NOP
+"""
+nop = ["call2"]

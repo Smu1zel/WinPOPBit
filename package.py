@@ -3,13 +3,14 @@
 ================================================================================
 WinPOPBit Packaging Script
 ================================================================================
-Compiles winpopbit.py into a standalone onefile Windows executable using Python 3.8
-(to support Windows 7 and 8) and Nuitka, then bundles it into a release zip archive
-containing:
+Compiles winpopbit.py into a standalone onefile Windows executable using Python 3.11
+and Nuitka (bundling our clean-room MIT-licensed api-ms-win-core-path-l1-1-0.dll
+shim so the executable continues to run on Windows 7 SP1 and 8), then bundles it
+into a release zip archive containing:
   - winpopbit.exe
-  - badblobs.xml
-  - badblobs_via_u3xxx.xml
-  - badblobs_win10_nx.xml
+  - patches/**/*.popf and patches/asm/*.s
+  - profiles/*.profile
+  - docs/POPF_SPEC.md and docs/PATCHES.md
   - LICENSE
   - LICENSE.PEFILE
   - blobs/README.txt
@@ -30,16 +31,16 @@ import re
 from pathlib import Path
 
 
-def find_python_38() -> str:
+def find_python_311() -> str:
     """
-    Locates the Python 3.8 executable.
+    Locates the Python 3.11 executable.
     Checks:
-      1. Currently running interpreter (if 3.8)
-      2. Windows 'py' launcher (-3.8)
-      3. PATH (python3.8, python)
+      1. Currently running interpreter (if 3.11)
+      2. Windows 'py' launcher (-3.11)
+      3. PATH (python3.11, python)
       4. Common Windows installation directories
     """
-    if sys.version_info[:2] == (3, 8):
+    if sys.version_info[:2] == (3, 11):
         return sys.executable
 
     # Try py launcher
@@ -47,7 +48,7 @@ def find_python_38() -> str:
     if py_launcher:
         try:
             res = subprocess.run(
-                [py_launcher, "-3.8", "-c", "import sys; print(sys.executable)"],
+                [py_launcher, "-3.11", "-c", "import sys; print(sys.executable)"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -58,17 +59,17 @@ def find_python_38() -> str:
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
 
-    # Try PATH python3.8
-    py38_path = shutil.which("python3.8")
-    if py38_path:
-        return py38_path
+    # Try PATH python3.11
+    py311_path = shutil.which("python3.11")
+    if py311_path:
+        return py311_path
 
     # Try standard Windows install locations
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     candidates = [
-        os.path.join(local_app_data, r"Programs\Python\Python38\python.exe"),
-        r"C:\Python38\python.exe",
-        r"C:\Program Files\Python38\python.exe",
+        os.path.join(local_app_data, r"Programs\Python\Python311\python.exe"),
+        r"C:\Python311\python.exe",
+        r"C:\Program Files\Python311\python.exe",
     ]
     for cand in candidates:
         if os.path.isfile(cand):
@@ -77,9 +78,156 @@ def find_python_38() -> str:
     return ""
 
 
+def find_mingw_gcc() -> str:
+    """Locates a MinGW-w64 gcc.exe (PATH, Nuitka cache, or MSYS2/MinGW)."""
+    for name in ("x86_64-w64-mingw32-gcc", "gcc"):
+        hit = shutil.which(name)
+        if hit:
+            return hit
+
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    nuitka_gcc_root = Path(local_app_data) / "Nuitka" / "Nuitka" / "Cache" / "downloads" / "gcc"
+    if nuitka_gcc_root.is_dir():
+        for gcc in sorted(nuitka_gcc_root.rglob("gcc.exe"), reverse=True):
+            if gcc.is_file():
+                return str(gcc)
+
+    for cand in (r"C:\msys64\mingw64\bin\gcc.exe", r"C:\mingw64\bin\gcc.exe"):
+        if os.path.isfile(cand):
+            return cand
+
+    return ""
+
+
+def build_win7_shim(root_dir: Path, build_dir: Path, gcc_exe: str = None) -> Path:
+    """
+    Compiles win7_shim/api-ms-win-core-path-l1-1-0.c into a standalone MIT-licensed
+    DLL using MinGW-w64 so Python 3.11 runs cleanly on Windows 7 SP1.
+    """
+    shim_dir = root_dir / "win7_shim"
+    src_c = shim_dir / "api-ms-win-core-path-l1-1-0.c"
+    def_file = shim_dir / "api-ms-win-core-path-l1-1-0.def"
+    if not src_c.is_file() or not def_file.is_file():
+        print(f"[-] Error: Win7 shim sources missing in {shim_dir}")
+        sys.exit(1)
+
+    gcc = gcc_exe or find_mingw_gcc()
+    if not gcc:
+        print("[-] Error: MinGW-w64 gcc.exe not found to build Win7 PathCch shim.")
+        print("    Install MinGW-w64 or specify --gcc <path_to_gcc.exe>.")
+        sys.exit(1)
+
+    build_dir.mkdir(parents=True, exist_ok=True)
+    out_dll = build_dir / "api-ms-win-core-path-l1-1-0.dll"
+    print(f"[*] Building MIT Win7 shim ({out_dll.name}) with {gcc}...")
+    cmd = [
+        gcc,
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-std=c99",
+        "-shared",
+        "-s",
+        "-static-libgcc",
+        "-Wl,--kill-at",
+        "-o",
+        str(out_dll),
+        str(src_c),
+        str(def_file),
+        "-lkernel32",
+    ]
+    res = subprocess.run(cmd, cwd=root_dir)
+    if res.returncode != 0 or not out_dll.is_file():
+        print(f"[-] Error: Failed to compile Win7 shim DLL (exit {res.returncode}).")
+        sys.exit(1)
+
+    print(f"[+] Built Win7 shim: {out_dll} ({out_dll.stat().st_size:,} bytes)")
+    return out_dll
+
+
+def audit_win7_imports(python_exe: str, shim_dll: Path):
+    """
+    Verifies via pefile that:
+      1. Every symbol imported by python311.dll / DLLs/*.pyd from
+         api-ms-win-core-path-l1-1-0.dll is exported by our MIT shim.
+      2. No unexpected non-CRT api-ms-win-* DLLs or Win8+ kernel32 static
+         imports are present in the Python 3.11 runtime.
+      3. Our shim DLL itself only imports Win7-native kernel32.dll + msvcrt.dll.
+    """
+    audit_code = r"""
+import glob, os, sys, pefile
+
+pydir = os.path.dirname(os.path.abspath(sys.executable))
+shim_path = sys.argv[1]
+
+shim_pe = pefile.PE(shim_path, fast_load=False)
+shim_exports = {
+    sym.name.decode("latin1")
+    for sym in getattr(getattr(shim_pe, "DIRECTORY_ENTRY_EXPORT", None), "symbols", [])
+    if sym.name
+}
+shim_imports = {
+    e.dll.decode("latin1").lower()
+    for e in getattr(shim_pe, "DIRECTORY_ENTRY_IMPORT", [])
+}
+shim_pe.close()
+
+unexpected_shim_dlls = shim_imports - {"kernel32.dll", "msvcrt.dll"}
+if unexpected_shim_dlls:
+    print("[-] Win7 shim imports non-baseline DLLs:", sorted(unexpected_shim_dlls))
+    sys.exit(1)
+
+WIN8_K32 = {
+    "GetSystemTimePreciseAsFileTime", "GetCurrentThreadStackLimits", "CopyFile2",
+    "SetDefaultDllDirectories", "AddDllDirectory", "RemoveDllDirectory",
+    "PrefetchVirtualMemory", "DiscardVirtualMemory", "GetProcessMitigationPolicy",
+    "SetProcessMitigationPolicy", "CreateFile2", "WaitOnAddress",
+    "WakeByAddressSingle", "WakeByAddressAll", "GetOsSafeBootMode",
+}
+
+targets = [os.path.join(pydir, "python311.dll"), sys.executable] + sorted(
+    glob.glob(os.path.join(pydir, "DLLs", "*.pyd"))
+)
+needed_path_syms = set()
+errors = []
+
+for t in targets:
+    if not os.path.isfile(t):
+        continue
+    pe = pefile.PE(t, fast_load=False)
+    for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
+        dll = entry.dll.decode("latin1").lower()
+        syms = {imp.name.decode("latin1") for imp in entry.imports if imp.name}
+        if dll == "api-ms-win-core-path-l1-1-0.dll":
+            needed_path_syms |= syms
+        elif dll.startswith("api-ms-win-") and not dll.startswith("api-ms-win-crt-"):
+            errors.append(f"{os.path.basename(t)} imports non-CRT API-set {dll}")
+        elif dll == "kernel32.dll":
+            bad = sorted(syms & WIN8_K32)
+            if bad:
+                errors.append(f"{os.path.basename(t)} imports Win8+ kernel32: {bad}")
+    pe.close()
+
+missing = sorted(needed_path_syms - shim_exports)
+if missing:
+    errors.append(f"Win7 shim missing required PathCch exports: {missing}")
+
+if errors:
+    for err in errors:
+        print("[-] Win7 import audit failed:", err)
+    sys.exit(1)
+
+print(f"[+] Win7 import audit passed: {len(needed_path_syms)} PathCch import(s) covered ({sorted(needed_path_syms)}), 0 Win8+ kernel32 imports.")
+"""
+    res = subprocess.run([python_exe, "-c", audit_code, str(shim_dll)])
+    if res.returncode != 0:
+        sys.exit(res.returncode)
+
+
 def check_dependencies(python_exe: str):
     """
-    Ensures nuitka and pefile are installed in the target Python 3.8 environment.
+    Ensures nuitka, pefile, and zstandard are installed in the target Python 3.11 environment.
     """
     missing = []
     for pkg in ["nuitka", "pefile", "zstandard"]:
@@ -94,7 +242,7 @@ def check_dependencies(python_exe: str):
             missing.append(pkg)
 
     if missing:
-        print("[-] Missing required packages in Python 3.8 environment:")
+        print("[-] Missing required packages in Python 3.11 environment:")
         for m in missing:
             print(f"    - {m}")
         print("\nPlease install them using:")
@@ -102,7 +250,9 @@ def check_dependencies(python_exe: str):
         sys.exit(1)
 
 
-def build_executable(python_exe: str, root_dir: Path, build_dir: Path) -> Path:
+def build_executable(
+    python_exe: str, root_dir: Path, build_dir: Path, shim_dll: Path = None
+) -> Path:
     """
     Compiles winpopbit.py using Nuitka.
     """
@@ -131,8 +281,10 @@ def build_executable(python_exe: str, root_dir: Path, build_dir: Path) -> Path:
         "--noinclude-setuptools-mode=nofollow",
         "--noinclude-pytest-mode=nofollow",
         "--no-deployment-flag=self-execution",
-        str(script_path),
     ]
+    if shim_dll and shim_dll.is_file():
+        cmd.append(f"--include-data-files={shim_dll}=api-ms-win-core-path-l1-1-0.dll")
+    cmd.append(str(script_path))
 
     print("[*] Running command:")
     print("    " + " ".join(cmd))
@@ -358,13 +510,23 @@ def create_release_zip(root_dir: Path, exe_path: Path, output_zip: Path):
 
     required_files = [
         (exe_path, "winpopbit.exe"),
-        (root_dir / "badblobs.xml", "badblobs.xml"),
-        (root_dir / "badblobs_via_u3xxx.xml", "badblobs_via_u3xxx.xml"),
-        (root_dir / "badblobs_win10_nx.xml", "badblobs_win10_nx.xml"),
         (root_dir / "LICENSE", "LICENSE"),
         (root_dir / "LICENSE.PEFILE", "LICENSE.PEFILE"),
         (root_dir / "blobs" / "README.txt", "blobs/README.txt"),
     ]
+
+    # Include all declarative .popf specs, assembly sources, and device-tree profiles
+    for folder, patterns in (
+        ("patches", ("*.popf", "*.s")),
+        ("profiles", ("*.profile",)),
+        ("docs", ("*.md",)),
+    ):
+        base = root_dir / folder
+        if base.is_dir():
+            for pat in patterns:
+                for p in sorted(base.rglob(pat)):
+                    if p.is_file():
+                        required_files.append((p, p.relative_to(root_dir).as_posix()))
 
     if readme_html and readme_html.is_file():
         required_files.append((readme_html, "README.html"))
@@ -409,7 +571,17 @@ def main():
     parser.add_argument(
         "--python",
         default=None,
-        help="Explicit path to Python 3.8 executable",
+        help="Explicit path to Python 3.11 executable",
+    )
+    parser.add_argument(
+        "--gcc",
+        default=None,
+        help="Explicit path to MinGW-w64 gcc.exe for building the MIT Win7 PathCch shim",
+    )
+    parser.add_argument(
+        "--no-win7-shim",
+        action="store_true",
+        help="Skip building/bundling api-ms-win-core-path-l1-1-0.dll (Windows 8+ only)",
     )
     parser.add_argument(
         "--skip-build",
@@ -432,17 +604,23 @@ def main():
             )
             sys.exit(1)
     else:
-        python_exe = args.python or find_python_38()
+        python_exe = args.python or find_python_311()
         if not python_exe:
-            print("[-] Error: Python 3.8 executable could not be found.")
+            print("[-] Error: Python 3.11 executable could not be found.")
             print(
-                "    Please install Python 3.8 or specify path using --python <path_to_python.exe>"
+                "    Please install Python 3.11 or specify path using --python <path_to_python.exe>"
             )
             sys.exit(1)
 
-        print(f"[+] Using Python 3.8: {python_exe}")
+        print(f"[+] Using Python 3.11: {python_exe}")
         check_dependencies(python_exe)
-        exe_path = build_executable(python_exe, root_dir, build_dir)
+
+        shim_dll = None
+        if not args.no_win7_shim:
+            shim_dll = build_win7_shim(root_dir, build_dir, gcc_exe=args.gcc)
+            audit_win7_imports(python_exe, shim_dll)
+
+        exe_path = build_executable(python_exe, root_dir, build_dir, shim_dll=shim_dll)
 
     create_release_zip(root_dir, exe_path, output_zip)
 

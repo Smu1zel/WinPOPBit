@@ -1,0 +1,287 @@
+popf_version = 1
+id           = "shared.early_bugcheck"
+legacy_name  = "early_bugcheck"
+title        = "Early BugCheck Restoration (Winload + NT Kernel, x86 & x64)"
+summary      = "Restores Windows 8.1-style Phase -1 early boot bugcheck screens on Windows 10/11 by pre-mapping the framebuffer in winload, expanding the Phase -1 scratch heap to 128 KB, adding CLTS on x86, and remapping temporary low VAs in Phase 0 on x64."
+group        = "Shared / Diagnostics"
+arch         = "any"
+targets      = [
+  "Windows/System32/ntoskrnl.exe",
+  "Windows/System32/winload.exe",
+  "Windows/System32/winload.efi",
+  "Windows/System32/boot/winload.exe",
+  "Windows/System32/boot/winload.efi",
+]
+
+# ---------------------------------------------------------------------------
+# 1. Winload (x86 & x64): Scratch Buffer Expansion + Framebuffer Pre-Mapping
+# ---------------------------------------------------------------------------
+
+[patch.winload_fb_and_scratch]
+title        = "Expand winload Phase -1 scratch buffer (16 KB -> 128 KB) and pre-map framebuffer"
+enabled      = true
+required     = false
+arch         = "any"
+source       = "patches/asm/early_bugcheck_winload_x86.s, patches/asm/early_bugcheck_winload_x64.s"
+applies      = "Windows 10 / 11 winload.exe & winload.efi (x86 & x64)"
+require_bytes = "0E 00 00 D0"
+forbid_bytes  = "0D 04 0C 00 00"
+why = """
+Windows 10 1607+ / Windows 11 BgpConsoleOpen dynamically allocates 0x5E08 (x86)
+or 0x5E10 (x64) bytes (~24 KB) from the Phase -1 scratch heap, which defaults to
+only 16 KB (4 pages), and Windows 10+ winload stopped pre-mapping the boot
+framebuffer before handing BgContext to ntoskrnl.exe.
+
+This rule expands winload's scratch allocation to 32 pages (0x20000 = 128 KB)
+and hooks BgGetContext to pre-map the framebuffer via BlMmMapPhysicalAddressEx.
+"""
+op = "early_bugcheck_winload_fb_hook"
+
+[patch.winload_fb_and_scratch.params]
+scratch_pages = 0x20
+
+# @popf-asm: patches/asm/early_bugcheck_winload_x86.s arch=32 defsym=CONV=18 key=x86_stdcall_18_payload fixups=true fixups_key=x86_stdcall_18_fixups
+# BEGIN GENERATED
+x86_stdcall_18_payload = """
+  56 57 89 C6 85 F6 74 5E 80 7B 10 00 74 58 8A 43
+  12 FE C8 A8 FD 8B 43 1C 74 06 0F AF 43 14 EB 04
+  0F AF 43 18 B9 04 00 00 00 83 7B 20 04 75 02 B1
+  03 0F AF C1 89 C7 85 FF 74 2C 68 02 00 02 00 83
+  63 28 00 FF 34 24 6A 00 57 6A 00 56 8D 43 28 50
+  E8 00 00 00 00 85 C0 79 16 FF 0C 24 81 3C 24 00
+  00 02 00 73 DA 58 89 73 28 C6 43 11 00 EB 05 58
+  C6 43 11 01 31 C9 5F 5E E9 00 00 00 00
+"""
+x86_stdcall_18_fixups = [
+  { offset = 0x51, kind = "rel32", target = "@map_fn" },
+  { offset = 0x79, kind = "rel32", target = "@return" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/early_bugcheck_winload_x86.s arch=32 defsym=CONV=14 key=x86_fastcall_14_payload fixups=true fixups_key=x86_fastcall_14_fixups
+# BEGIN GENERATED
+x86_fastcall_14_payload = """
+  56 57 89 C6 85 F6 74 5F 80 7B 10 00 74 59 8A 43
+  12 FE C8 A8 FD 8B 43 1C 74 06 0F AF 43 14 EB 04
+  0F AF 43 18 B9 04 00 00 00 83 7B 20 04 75 02 B1
+  03 0F AF C1 89 C7 85 FF 74 2D 68 02 00 02 00 83
+  63 28 00 8B 14 24 8D 4B 28 6A 00 56 6A 00 6A 00
+  57 E8 00 00 00 00 85 C0 79 16 FF 0C 24 81 3C 24
+  00 00 02 00 73 D9 58 89 73 28 C6 43 11 00 EB 05
+  58 C6 43 11 01 31 C9 5F 5E E9 00 00 00 00
+"""
+x86_fastcall_14_fixups = [
+  { offset = 0x52, kind = "rel32", target = "@map_fn" },
+  { offset = 0x7A, kind = "rel32", target = "@return" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/early_bugcheck_winload_x86.s arch=32 defsym=CONV=10 key=x86_fastcall_10_payload fixups=true fixups_key=x86_fastcall_10_fixups
+# BEGIN GENERATED
+x86_fastcall_10_payload = """
+  56 57 89 C6 85 F6 74 5D 80 7B 10 00 74 57 8A 43
+  12 FE C8 A8 FD 8B 43 1C 74 06 0F AF 43 14 EB 04
+  0F AF 43 18 B9 04 00 00 00 83 7B 20 04 75 02 B1
+  03 0F AF C1 89 C7 85 FF 74 2B 68 02 00 02 00 83
+  63 28 00 8B 14 24 8D 4B 28 6A 00 56 6A 00 57 E8
+  00 00 00 00 85 C0 79 16 FF 0C 24 81 3C 24 00 00
+  02 00 73 DB 58 89 73 28 C6 43 11 00 EB 05 58 C6
+  43 11 01 31 C9 5F 5E E9 00 00 00 00
+"""
+x86_fastcall_10_fixups = [
+  { offset = 0x50, kind = "rel32", target = "@map_fn" },
+  { offset = 0x78, kind = "rel32", target = "@return" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/early_bugcheck_winload_x64.s arch=64 key=x64_payload fixups=true fixups_key=x64_fixups
+# BEGIN GENERATED
+x64_payload = """
+  56 57 41 54 48 83 EC 38 48 89 C6 48 85 F6 74 76
+  80 7B 20 00 74 70 8A 43 22 FE C8 A8 FD 8B 43 2C
+  74 06 0F AF 43 24 EB 04 0F AF 43 28 B9 04 00 00
+  00 83 7B 30 04 75 02 B1 03 48 0F AF C1 48 89 C7
+  48 85 FF 74 41 41 BC 02 00 02 00 48 83 63 40 00
+  48 8D 4B 40 48 89 F2 49 89 F8 45 89 E1 31 C0 48
+  89 44 24 20 E8 00 00 00 00 85 C0 79 28 41 FF CC
+  41 81 FC FF FF 01 00 75 08 41 BC 02 00 00 00 EB
+  CA 45 85 E4 79 C5 48 89 73 40 48 83 63 38 00 C6
+  43 21 00 EB 0F C6 43 21 01 48 83 7B 40 00 78 04
+  48 89 73 38 48 83 C4 38 41 5C 5F 5E E9 00 00 00
+  00
+"""
+x64_fixups = [
+  { offset = 0x65, kind = "rel32", target = "@map_fn" },
+  { offset = 0xAD, kind = "rel32", target = "@return" },
+]
+# END GENERATED
+
+# ---------------------------------------------------------------------------
+# 2. NT Kernel (x86): Phase -1 BgpHeapInit Expansion (16 KB -> 112 KB + 16 KB bitmap)
+# ---------------------------------------------------------------------------
+
+[patch.kernel_x86_heap_init]
+title         = "Expand 32-bit ntoskrnl BgpHeapInit to 112 KB heap + 16 KB in-buffer bitmap"
+enabled       = true
+required      = false
+arch          = "x86"
+applies       = "Windows 10 1607 - 22H2 / 21390+ x86 ntoskrnl.exe (dynamic console 0x5E08)"
+require_bytes = "08 5E 00 00"
+why = """
+When BgpConsoleOpen dynamically allocates 0x5E08 bytes, the default 16 KB
+Phase -1 heap and static .data bitmap are too small. Replacing:
+  68 <BgpStaticBitmap>   ; push offset BgpStaticBitmap (relocated)
+  BA 00 40 00 00         ; mov edx, 0x4000
+with:
+  BA 00 C0 01 00         ; mov edx, 0x1C000 (112 KB heap)
+  8D 04 11               ; lea eax, [ecx+edx] (in-buffer bitmap at +0x1C000)
+  50 90                  ; push eax; nop
+places both the 112 KB heap and its 14 KB RTL_BITMAP cleanly inside winload's
+128 KB scratch buffer, and strips the overwritten PE base relocation.
+"""
+match = "first"
+find = """
+  0D 04 0C 00 00                    # or eax, 0xC04
+  A3 ??*4                           # mov [BgpFlags], eax
+  ..[0..80]
+  @heap[
+    68 @reloc[ ??*4 ]               # push offset BgpStaticBitmap
+    BA 00 40 00 00                  # mov edx, 0x4000
+  ]
+  E8                                # call BgpHeapInit
+"""
+write.heap = """
+  BA 00 C0 01 00                    # mov edx, 0x1C000
+  8D 04 11                          # lea eax, [ecx+edx]
+  50                                # push eax
+  90                                # nop
+"""
+strip_reloc = [{ mark = "reloc" }]
+verify_patched = """
+  0D 04 0C 00 00
+  A3 ??*4
+  ..[0..80]
+  BA 00 C0 01 00 8D 04 11 50 90
+  E8
+"""
+
+# ---------------------------------------------------------------------------
+# 3. NT Kernel (x86): BgpDisplayEarlyBugCheck CLTS Prologue
+# ---------------------------------------------------------------------------
+
+[patch.kernel_x86_clts]
+title    = "Replace BgpDisplayEarlyBugCheck 2-byte hotpatch NOP with CLTS (0F 06)"
+enabled  = true
+required = false
+arch     = "x86"
+applies  = "Windows 10 x86 ntoskrnl.exe"
+why = """
+During Phase -1 early bugchecks, CR0.TS may still be set. Replacing the 2-byte
+`8B FF` (`mov edi, edi`) hotpatch prologue of BgpDisplayEarlyBugCheck with
+`0F 06` (`clts`) prevents a double-faulting #NM inside SSE/x87 memset when
+rendering the early bugcheck screen. Anchored on the unique
+BgpConsoleOpen(0xFF000000, 0xFFFFFFFF, 2) call arguments and searching backwards
+for the nearest prologue so an adjacent small function can never be matched.
+"""
+anchor = { bytes_anchor = "68 00 00 00 FF 6A FF 6A 02", lookback = 64 }
+find = """
+  @clts[ 8B FF ]                    # mov edi, edi -> clts (0F 06)
+  55 8B EC                          # push ebp; mov ebp, esp
+"""
+write.clts = "0F 06"
+
+# ---------------------------------------------------------------------------
+# 4. NT Kernel (x64): Phase -1 BgpHeapInit Expansion
+# ---------------------------------------------------------------------------
+
+[patch.kernel_x64_heap_init]
+title         = "Expand 64-bit ntoskrnl BgpHeapInit to 112 KB heap + 16 KB in-buffer bitmap"
+enabled       = true
+required      = false
+arch          = "x64"
+applies       = "Windows 10 / 11 x64 ntoskrnl.exe (dynamic console 0x5E10)"
+require_bytes = "10 5E 00 00"
+why = """
+Replaces `lea r8, [rip+BgpStaticBitmap]; mov edx, 0x4000` (12 bytes) with
+`mov edx, 0x1C000; lea r8, [rcx+rdx]; nop; nop; nop` so Phase -1 BgpHeapInit
+uses winload's expanded 128 KB scratch buffer without touching any PE relocations.
+"""
+match = "first"
+find = """
+  0D 04 0C 00 00                    # or eax, 0xC04
+  89 05 ??*4                        # mov [rip+BgpFlags], eax
+  ..[20..100]
+  @heap[
+    4C 8D 05 ??*4                   # lea r8, [rip+BgpStaticBitmap]
+    BA 00 40 00 00                  # mov edx, 0x4000
+  ]
+  E8                                # call BgpHeapInit
+"""
+write.heap = """
+  BA 00 C0 01 00                    # mov edx, 0x1C000
+  4C 8D 04 11                       # lea r8, [rcx+rdx]
+  90*3                              # nop padding
+"""
+verify_patched = """
+  0D 04 0C 00 00
+  89 05 ??*4
+  ..[20..100]
+  BA 00 C0 01 00 4C 8D 04 11 90*3
+  E8
+"""
+
+# ---------------------------------------------------------------------------
+# 5. NT Kernel (x64): BgpFwInitializeDisplay Phase 0 Low-VA -> MmMapIoSpaceEx Remap
+# ---------------------------------------------------------------------------
+
+[patch.kernel_x64_display_remap]
+title    = "Hook 64-bit ntoskrnl BgpFwInitializeDisplay to remap winload low-VA framebuffer in Phase 0"
+enabled  = true
+required = false
+arch     = "x64"
+source   = "patches/asm/early_bugcheck_kernel_x64.s"
+applies  = "Windows 10 / 11 x64 ntoskrnl.exe"
+why = """
+When winload falls back to mapping the framebuffer at a temporary low boot VA
+(bit 63 == 0), it stashes the raw 64-bit PA in unused padding slot [rbx+0x38]
+([rdi+0x18] inside BgpFwInitializeDisplay). This cave accepts the temporary VA
+during Phase -1 (ecx == edx), then in Phase 0 (ecx != edx) restores [rdi+0x20]
+to the raw PA and falls through to MmMapIoSpaceEx before MmInitSystem discards
+winload's low PTEs.
+"""
+match = "first"
+find = """
+  40 38 37 0F 84 ??*4               # cmp [rdi], sil; jz ...
+  @hook[
+    40 38 77 01 0F 85 @mapped[ ??*4 ]  # cmp [rdi+1], sil; jnz already_mapped_ok
+    3B CA 0F 84 @notsup[ ??*4 ]        # cmp ecx, edx; jz return_not_supported
+  ]
+"""
+verify_patched = """
+  40 38 37 0F 84 ??*4
+  E9 ??*4 90*13
+"""
+detour = { from = "hook", len = 18 }
+
+[patch.kernel_x64_display_remap.cave]
+alloc            = "find_exec_cave"
+padding_bytes    = [0]
+section_priority = "early_bugcheck"
+# @popf-asm: patches/asm/early_bugcheck_kernel_x64.s arch=64 key=payload fixups=true map=mapped:$FOLLOW_REL32(@mapped),notsup:$FOLLOW_REL32(@notsup),fallthrough:return_rva
+# BEGIN GENERATED
+payload = """
+  39 D1 75 0F 80 7F 01 00 0F 85 00 00 00 00 E9 00
+  00 00 00 80 7F 01 00 0F 84 00 00 00 00 48 83 7F
+  20 00 0F 88 00 00 00 00 48 8B 47 18 48 85 C0 0F
+  84 00 00 00 00 48 89 47 20 48 83 67 18 00 C6 47
+  01 00 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0xA, kind = "rel32", target = "$FOLLOW_REL32(@mapped)" },
+  { offset = 0xF, kind = "rel32", target = "$FOLLOW_REL32(@notsup)" },
+  { offset = 0x19, kind = "rel32", target = "return_rva" },
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@mapped)" },
+  { offset = 0x31, kind = "rel32", target = "$FOLLOW_REL32(@mapped)" },
+  { offset = 0x43, kind = "rel32", target = "return_rva" },
+]
+# END GENERATED

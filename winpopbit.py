@@ -1,41 +1,45 @@
 #!/usr/bin/env python3
 """
 ================================================================================
-WinPOPBit: Windows 11 SSE4.2 Requirements Patcher & ISO Builder
+WinPOPBit: Declarative Windows CPU Requirement Patcher & ISO Builder
 ================================================================================
-This tool allows CPUs with POPCNT but WITHOUT SSE4.2 (such as AMD Phenom II,
-Athlon II, and K10 family CPUs) to install and boot Windows 11 24H2 and beyond.
+Patches Windows 8 / 8.1 / 10 / 11 binaries and installation ISOs to boot on
+unsupported processors using declarative `.popf` ("POPFile") patch specs and
+device-tree `.profile` build profiles:
 
-How it works:
-1. Windows 11 24H2 introduced hard CPU instruction requirements checked by
-   ntoskrnl.exe and winload.exe via RtlDetectProcessorFeatures.
-2. In the Windows kernel, a 59-entry CPUID Requirements Table in .rdata defines
-   mandatory CPU features. Entry #6 corresponds to CPUID Leaf 1, Subleaf 0, ECX
-   Bit 20 (SSE4.2) with Flags set to 0x0000000D (Mandatory).
-3. Flipping this Flags value from 0x0D to 0x0C converts the check into an
-   optional feature, bypassing the unsupported processor check without breaking
-   kernel stability (since the kernel itself does not execute SSE4.2 instructions).
-4. WindowsCodecs.dll is replaced with a 23H2 build to prevent crashes on
-   SSE4.1 PMOVSXBW instructions during Windows Setup execution.
-5. The offline registry and BCD stores are configured with DISABLE_INTEGRITY_CHECKS
-   and TESTSIGNING to allow running the modified kernel with driver signature
-   enforcement disabled (via the legacy F8 boot menu or via an experimental patch;
-   see badblobs.xml).
+  - Windows 11 24H2+ (x64): SSE4.2 requirement bypass (AMD Phenom II / Athlon II
+    / K10, VIA U3xxx), CI bypass, nForce/K10 timer fixes, and Setup bypasses.
+  - Windows 8 / 8.1 / 10 (x86): Hardware NX / PAE bit-63 bypass (Pentium 4
+    Willamette/Northwood, Pentium M Banias/Dothan), HAL AP trampoline dynamic
+    CPUID check, ReFS cache-line fallback, and Setup/upgrade BCD hooks.
 ================================================================================
 """
 
+import argparse
 import os
 import sys
-import argparse
+from pathlib import Path
 
-from src.utils import is_windows7_or_newer, get_app_dir
-from src.patchers import PATCHER_REGISTRY
-from src.database import BlobDatabase
+from src.core.popf_loader import discover_popf_files
+from src.core.profile import discover_profiles, load_profile, resolve_profile_path
 from src.iso import build_iso
+from src.patchers import PATCHER_REGISTRY
+from src.utils import get_app_dir, is_windows7_or_newer
 
 if not is_windows7_or_newer():
     print("Error: Windows 7 or newer is required.")
     sys.exit(1)
+
+
+def _find_resource_dir(name: str) -> Path:
+    for cand in (
+        Path(name),
+        Path(get_app_dir()) / name,
+        Path(__file__).resolve().parent / name,
+    ):
+        if cand.is_dir():
+            return cand.resolve()
+    return (Path(get_app_dir()) / name).resolve()
 
 
 class UnifiedArgumentParser(argparse.ArgumentParser):
@@ -61,68 +65,19 @@ class UnifiedArgumentParser(argparse.ArgumentParser):
 
 
 # =============================================================================
-# Interactive menu
+# Auto-Generated Interactive Menu (driven directly by `profiles/` & `patches/`)
 # =============================================================================
-
-# Build profiles offered by the interactive menu: (label, XML file, notes)
-BUILD_PROFILES = [
-    (
-        "Windows 11 24H2+  -  SSE4.2 bypass (AMD Phenom II / Athlon II / K10)",
-        "badblobs.xml",
-        "Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\\.",
-    ),
-    (
-        "Windows 11 24H2+  -  VIA U3xxx (CPUs that have SSE4.1)",
-        "badblobs_via_u3xxx.xml",
-        "SSE4.1 is present, so no replacement DLLs are needed.",
-    ),
-    (
-        "Windows 10 / 8.1 / 8 x86  -  NX bypass (Pentium 4, Pentium M...)",
-        "badblobs_win10_nx.xml",
-        "After install you may need 'nx AlwaysOff' and 'nointegritychecks Yes' in the BCD.",
-    ),
-]
-
-# Standalone patchers: (group, registry name, target file(s), description)
-PATCHER_CATALOG = [
-    ("Windows 11 (SSE4.2)", "kernel_sse42", "ntoskrnl.exe",
-     "Make the SSE4.2 CPUID requirement optional"),
-    ("Windows 11 (SSE4.2)", "winload", "winload.exe / winload.efi",
-     "Accept patched kernel; keep nointegritychecks/testsigning"),
-    ("Windows 11 (SSE4.2)", "provtool_exit", "provtool.exe",
-     "Skip provtool (avoids ntdll SSE4.2 CRC32 crash)"),
-    ("Windows 11 (SSE4.2)", "win11_hwreqchk", "hwreqchk.dll",
-     "Setup: pass all CPU/TPM/RAM/disk requirement checks"),
-    ("Windows 11 (SSE4.2)", "win11_setupcompat", "setupcompat.dll",
-     "Modern Setup UI / upgrades: TPM, Secure Boot, CPU, UEFI"),
-    ("Windows 11 (SSE4.2)", "win11_winsetup", "winsetup.dll",
-     "Legacy Setup UI: RAM, CPU, Secure Boot, TPM"),
-    ("Windows 11 (SSE4.2)", "win11_appraiserres", "appraiserres.dll",
-     "Upgrade appraiser: disable requirement block rules"),
-    ("Windows 10 (NX)", "kernel_nx", "ntoskrnl.exe (x86)",
-     "Boot without the NX bit"),
-    ("Windows 10 (NX)", "winload_nx", "winload.exe / winload.efi (x86)",
-     "Disable NX initialization in the boot loader"),
-    ("Windows 10 (NX)", "hal_nx", "hal.dll / halmacpi.dll",
-     "Strip PTE bit 63 and AP NXE setup"),
-    ("Windows 10 (NX)", "winload_pae", "winload.exe / winload.efi (x86)",
-     "Force PAE (Pentium M Banias)"),
-    ("Windows 10 (NX)", "setup_nx", "appraiser.dll / appraiserwc.dll",
-     "Bypass NX check for in-place upgrades"),
-    ("Windows 10 (NX)", "refs_cache", "refs.sys",
-     "Fallback cache line size (CPUID max leaf < 4)"),
-    ("Windows 8 / 8.1", "win8_wica", "wica.dll (x86)",
-     "Upgrade advisor: bypass hardware compatibility blocks"),
-    ("Windows 8 / 8.1", "win8_winsetup", "winsetup.dll (x86)",
-     "Bypass Setup minimum RAM check"),
-    ("Shared", "setupplatform_bcd", "setupplatform.dll/.exe, winsetup.dll ...",
-     "Inject nointegritychecks into BCD during upgrades"),
-    ("Shared", "early_bugcheck", "ntoskrnl.exe + winload (patch both)",
-     "Restore the early boot bugcheck screen"),
-]
 
 RULE = "=" * 78
 THIN = "-" * 78
+
+_GROUP_ORDER = {
+    "Windows 11 (SSE4.2)": 10,
+    "Windows 10 (NX)": 20,
+    "Windows 8 / 8.1": 30,
+    "Shared / Setup": 40,
+    "Shared / Diagnostics": 50,
+}
 
 
 def _pause():
@@ -175,31 +130,31 @@ def _print_header():
 
 
 def _menu_build():
+    profiles_dir = _find_resource_dir("profiles")
+    profiles = discover_profiles(profiles_dir)
+
     print()
     print(THIN)
     print("  BUILD A PATCHED ISO  -  choose a target profile")
     print(THIN)
-    for n, (label, xml, _) in enumerate(BUILD_PROFILES, 1):
-        print(f"  {n}. {label}")
-        print(f"       profile: {xml}")
-    custom_n = len(BUILD_PROFILES) + 1
-    print(f"  {custom_n}. Custom XML profile...")
+    for n, prof in enumerate(profiles, 1):
+        print(f"  {n}. {prof.title}")
+        print(f"       profile: {prof.id} ({prof.path.name})")
+    custom_n = len(profiles) + 1
+    print(f"  {custom_n}. Custom .profile file...")
     print("  B. Back")
 
     choice = _ask(f"\nSelect a profile [1-{custom_n}]")
     if choice is None:
         return None
-    if choice.isdigit() and 1 <= int(choice) <= len(BUILD_PROFILES):
-        _, xml, notes = BUILD_PROFILES[int(choice) - 1]
-        if not os.path.exists(xml):
-            xml = os.path.join(get_app_dir(), xml)
-        if not os.path.exists(xml):
-            print(f"  [-] Profile not found: {xml}")
-            return None
-        print(f"\n  [i] {notes}")
+    if choice.isdigit() and 1 <= int(choice) <= len(profiles):
+        prof = profiles[int(choice) - 1]
+        profile_arg = prof.id
+        if prof.notes:
+            print(f"\n  [i] {prof.notes}")
     elif choice == str(custom_n):
-        xml = _ask_path("Path to custom badblobs XML")
-        if xml is None:
+        profile_arg = _ask_path("Path to custom .profile file")
+        if profile_arg is None:
             return None
     else:
         print("  [-] Invalid selection.")
@@ -222,7 +177,7 @@ def _menu_build():
 
     clean = _ask_yes_no("Force a clean re-extraction of the ISO?", default=False)
 
-    args = ["build", "-c", xml, "-i", iso, "-o", output, "--index", index]
+    args = ["build", "-p", profile_arg, "-i", iso, "-o", output, "--index", index]
     if clean:
         args.append("--clean")
 
@@ -240,23 +195,38 @@ def _menu_build():
 
 
 def _menu_patch():
-    catalog = list(PATCHER_CATALOG)
-    known = {name for _, name, _, _ in catalog}
-    for name in PATCHER_REGISTRY:
-        if name not in known:
-            catalog.append(("Other", name, "-", "(no description)"))
+    patches_dir = _find_resource_dir("patches")
+    specs = discover_popf_files(patches_dir)
+
+    catalog = []
+    for spec in specs.values():
+        target_names = list(dict.fromkeys(os.path.basename(t) for t in spec.targets))
+        target_disp = " / ".join(target_names[:3]) + (" ..." if len(target_names) > 3 else "")
+        catalog.append(
+            (
+                _GROUP_ORDER.get(spec.group, 99),
+                spec.group,
+                spec.id,
+                spec.legacy_name or spec.id,
+                target_disp or "-",
+                spec.summary,
+            )
+        )
+    catalog.sort(key=lambda item: (item[0], item[1], item[2]))
 
     print()
     print(THIN)
-    print("  PATCH A SINGLE BINARY")
+    print("  PATCH A SINGLE BINARY  (auto-discovered from patches/**/*.popf)")
     print(THIN)
     group = None
-    for n, (grp, name, target, desc) in enumerate(catalog, 1):
+    for n, (_, grp, spec_id, alias, target, summary) in enumerate(catalog, 1):
         if grp != group:
             group = grp
             print(f"\n  [ {grp} ]")
-        print(f"  {n:>2}. {name:<19} {target}")
-        print(f"      {'':<19} {desc}")
+        label = f"{spec_id} ({alias})" if alias != spec_id else spec_id
+        print(f"  {n:>2}. {label}")
+        print(f"      targets: {target}")
+        print(f"      {summary}")
     print("\n   B. Back")
 
     choice = _ask(f"\nSelect a patcher [1-{len(catalog)}]")
@@ -265,7 +235,7 @@ def _menu_patch():
     if not (choice.isdigit() and 1 <= int(choice) <= len(catalog)):
         print("  [-] Invalid selection.")
         return None
-    _, name, target, _ = catalog[int(choice) - 1]
+    _, _, spec_id, _, target, _ = catalog[int(choice) - 1]
 
     print()
     src = _ask_path(f"Input file ({target})")
@@ -277,7 +247,7 @@ def _menu_patch():
         return None
     out = out.strip('"')
 
-    args = ["patch", name, "-i", src]
+    args = ["patch", spec_id, "-i", src]
     if out != "-":
         args += ["-o", out]
 
@@ -339,33 +309,34 @@ def main():
         prog="winpopbit.py",
         description="""
 ================================================================================
-WinPOPBit: Windows 11 SSE4.2 Requirements Patcher & ISO Builder
+WinPOPBit: Declarative Windows CPU Requirement Patcher & ISO Builder
 ================================================================================
-Bypasses mandatory SSE4.2 CPU instruction requirements on Windows 11 (24H2+)
-for CPUs with POPCNT (AMD Phenom II, Athlon II, K10, etc.) by converting
-kernel CPUID table entries from mandatory (0x0D) to optional (0x0C).
+Patches Windows 8 / 8.1 / 10 / 11 binaries and installation ISOs to boot on
+unsupported CPUs using declarative `.popf` patch specs and device-tree `.profile`
+build configurations.
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 ================================================================================
 COMMON USAGE EXAMPLES:
 ================================================================================
-  # 1. Build a full bootable Windows 11 ISO patching only Windows 11 Pro (Index 6):
+  # 1. Build a full bootable Windows 11 ISO (default profile: win11_sse42, Index 6):
   python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_Patched.iso --index 6
 
-  # 2. Build ISO patching ONLY boot.wim (skipping install.wim entirely):
-  python winpopbit.py build -i Win11_24H2_x64.iso --boot-only
+  # 2. Build a Windows 10 / 8.x x86 NX-bypass ISO:
+  python winpopbit.py build -p win10_nx -i Win10_22H2_x86.iso -o Win10_Patched.iso --index 1
 
-  # 3. Build with custom XML profile:
-  python winpopbit.py build -i Win11_24H2_x64.iso -c custom_badblobs.xml
+  # 3. Build a Windows 11 VIA U3xxx ISO (no replacement DLLs needed):
+  python winpopbit.py build -p win11_via_u3xxx -i Win11_24H2_x64.iso -o Win11_VIA.iso --index 6
 
-  # 4. Patch a standalone kernel file using the registered 'kernel_sse42' patcher:
-  python winpopbit.py patch kernel_sse42 -i C:\\path\\to\\ntoskrnl.exe
+  # 4. Build with a custom .profile file:
+  python winpopbit.py build -p my_custom.profile -i Win11_24H2_x64.iso
 
-  # 5. Patch kernel to a separate file with custom options:
-  python winpopbit.py patch kernel_sse42 -i ntoskrnl.exe -o ntoskrnl_debug.exe -O debug_loop=true -O patch_kiset=true
+  # 5. Patch a standalone binary using a .popf ID (or legacy alias):
+  python winpopbit.py patch ntoskrnl.sse42 -i C:\\path\\to\\ntoskrnl.exe
+  python winpopbit.py patch ntoskrnl.sse42 -i ntoskrnl.exe -o ntoskrnl_dbg.exe -O debug_loop=true
 
-  # 6. Interactive wizard (prompts for ISO path and edition index):
+  # 6. Interactive wizard:
   python winpopbit.py
         """,
     )
@@ -379,13 +350,13 @@ COMMON USAGE EXAMPLES:
     # Mode 1: PATCH (Standalone binary patcher)
     patch_parser = subparsers.add_parser(
         "patch",
-        help="Directly patch an individual binary file using a registered patcher routine",
-        description="Applies a registered patch routine (e.g. 'kernel_sse42') directly to an individual PE binary file.",
+        help="Directly patch an individual PE binary using a `.popf` patch spec",
+        description="Applies a `.popf` patch spec (by canonical ID like 'ntoskrnl.sse42' or legacy alias like 'kernel_sse42') directly to an individual PE binary.",
     )
     patch_parser.add_argument(
         "patcher",
-        help="Registered patcher routine to execute (e.g. 'kernel_sse42'). Available: "
-        + ", ".join(PATCHER_REGISTRY.keys()),
+        help="Patch ID or legacy alias to execute. Available: "
+        + ", ".join(sorted(PATCHER_REGISTRY.keys())),
     )
     patch_parser.add_argument(
         "-i",
@@ -399,7 +370,7 @@ COMMON USAGE EXAMPLES:
         "--output",
         default=None,
         metavar="PATH",
-        help="Destination path for patched binary. If omitted, the input binary is modified and overwritten in-place. [Default: overwrite input]",
+        help="Destination path for patched binary. If omitted, modifies input in-place.",
     )
     patch_parser.add_argument(
         "-O",
@@ -407,61 +378,64 @@ COMMON USAGE EXAMPLES:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="Pass options to the patcher routine (e.g. -O patch_kiset=true -O debug_loop=true). Can be specified multiple times.",
+        help="Pass options to the patch spec (e.g. -O patch_kiset=true -O debug_loop=true). Repeatable.",
     )
 
     # Mode 2: BUILD (Full ISO pipeline)
     build_parser = subparsers.add_parser(
         "build",
-        help="Build an end-to-end bootable patched Windows 11 ISO (wimlib + Blobs + Registry + BCD + oscdimg)",
-        description="Automates the full ISO build pipeline using configurations from badblobs.xml: mounts/extracts ISO media, patches boot.wim, patches install.wim/install.esd, injects replacement blobs, configures offline registry and BCD stores, and masters a dual-boot (UEFI + BIOS) ISO.",
+        help="Build an end-to-end bootable patched Windows ISO using a `.profile` configuration",
+        description="Automates the full ISO build pipeline from a `.profile` file: extracts ISO media, batches `.popf` patches on boot.wim / install.wim / winre.wim / ISO setup files, applies replacements, offline registry tweaks and BCD commands, and masters a dual-boot (UEFI + BIOS) ISO.",
     )
     build_parser.add_argument(
         "-i",
         "--input-iso",
         required=True,
         metavar="PATH",
-        help="Path to source Windows 11 installation ISO file or an extracted directory containing setup media",
+        help="Path to source Windows installation ISO file or an extracted setup folder",
     )
     build_parser.add_argument(
         "-o",
         "--output-iso",
         default="patched_install.iso",
         metavar="PATH",
-        help="Destination path and filename for the generated bootable patched ISO. [Default: 'patched_install.iso']",
+        help="Destination path for the generated bootable patched ISO. [Default: 'patched_install.iso']",
     )
     build_parser.add_argument(
         "-w",
         "--work-dir",
         default=None,
         metavar="DIR",
-        help="Temporary directory for ISO file staging, WIM mounting, and registry hives. Deleted automatically after a successful build; kept after a failure so the next run can reuse the extracted ISO. [Default: './build_workspace']",
+        help="Temporary directory for ISO extraction and WIM staging. [Default: './build_workspace']",
     )
     build_parser.add_argument(
+        "-p",
+        "--profile",
         "-c",
         "--config",
-        default=None,
-        metavar="XML",
-        help="Path to badblobs.xml profile defining patch handlers, replacement blobs, targets, and BCD commands. [Default: './badblobs.xml']",
+        dest="profile",
+        default="win11_sse42",
+        metavar="PROFILE",
+        help="Build profile name (e.g. 'win11_sse42', 'win11_via_u3xxx', 'win10_nx') or path to a custom `.profile` file. [Default: 'win11_sse42']",
     )
     build_parser.add_argument(
         "-b",
         "--blobs-dir",
         default=None,
         metavar="DIR",
-        help="Directory containing binary replacement files (e.g. 23H2 WindowsCodecs.dll). [Default: './blobs']",
+        help="Directory containing replacement DLLs (e.g. 23H2 WindowsCodecs.dll). [Default: './blobs']",
     )
     index_group = build_parser.add_mutually_exclusive_group()
     index_group.add_argument(
         "--index",
         default=None,
         metavar="INDEX",
-        help="Specific Windows edition index in install.wim to keep and patch (e.g. '6' for Windows 11 Pro; exports only the chosen index and removes all others), 'all' for every edition, or 'none' to skip install.wim entirely. Mutually exclusive with --boot-only. [Default: 'all']",
+        help="Specific Windows edition index in install.wim to keep and patch (e.g. '6' for Win11 Pro), 'all' for every edition, or 'none' to patch boot.wim only. [Default: 'all']",
     )
     index_group.add_argument(
         "--boot-only",
         action="store_true",
-        help="Only patch boot.wim (Setup wizard) and completely skip install.wim. Mutually exclusive with --index.",
+        help="Only patch boot.wim (Setup wizard) and completely skip install.wim.",
     )
     build_parser.add_argument(
         "--clean",
@@ -471,26 +445,26 @@ COMMON USAGE EXAMPLES:
     build_parser.add_argument(
         "--allow-missing-blobs",
         action="store_true",
-        help="Downgrade missing replacement blob errors from fatal failures to warnings. [Default: False (fail-fast validation)]",
+        help="Downgrade missing replacement file errors from fatal failures to warnings.",
     )
     build_parser.add_argument(
         "--oscdimg-path",
         default=None,
         metavar="PATH",
-        help="Explicit path to oscdimg.exe. If omitted or outdated (< v2.55), automatically searches ADK/MiniTool/PATH or auto-downloads official Microsoft ADK v2.56 (~74 KB)",
+        help="Explicit path to oscdimg.exe (>= v2.55). Auto-downloaded from Microsoft ADK if missing.",
     )
     build_parser.add_argument(
         "--wimlib-path",
         default=None,
         metavar="PATH",
-        help="Explicit path to wimlib-imagex.exe (or its folder). If omitted, searches ./tools/wimlib and PATH or auto-downloads the official build from wimlib.net (~750 KB)",
+        help="Explicit path to wimlib-imagex.exe (or its folder). Auto-downloaded if missing.",
     )
     build_parser.add_argument(
         "--7z-path",
         dest="sevenzip_path",
         default=None,
         metavar="PATH",
-        help="Explicit path to 7z.exe (or its folder) used to extract the source ISO. If omitted, searches ./tools/7zip, Program Files and PATH or auto-downloads the official release from 7-zip.org (~2 MB)",
+        help="Explicit path to 7z.exe (or its folder). Auto-downloaded if missing.",
     )
     build_parser.add_argument(
         "--no-pause",
@@ -515,11 +489,10 @@ COMMON USAGE EXAMPLES:
     if args.mode == "patch":
         if args.patcher not in PATCHER_REGISTRY:
             print(
-                f"[-] Error: Unknown patcher '{args.patcher}'. Available registered patchers: {list(PATCHER_REGISTRY.keys())}"
+                f"[-] Error: Unknown patcher '{args.patcher}'. Available: {sorted(PATCHER_REGISTRY.keys())}"
             )
             sys.exit(1)
 
-        # Parse key=value options from -O / --option
         options = {}
         for opt in args.option:
             if "=" in opt:
@@ -561,12 +534,12 @@ COMMON USAGE EXAMPLES:
     # Execute Mode 2: BUILD
     # -------------------------------------------------------------------------
     elif args.mode == "build":
-        if args.config:
-            xml_path = args.config
-        elif os.path.exists("badblobs.xml"):
-            xml_path = os.path.abspath("badblobs.xml")
-        else:
-            xml_path = os.path.join(app_dir, "badblobs.xml")
+        profiles_dir = _find_resource_dir("profiles")
+        try:
+            profile_path = resolve_profile_path(args.profile, profiles_dir)
+        except FileNotFoundError as e:
+            print(f"[-] Error: {e}")
+            sys.exit(1)
 
         if args.blobs_dir:
             blobs_dir = args.blobs_dir
@@ -580,17 +553,19 @@ COMMON USAGE EXAMPLES:
         else:
             work_dir = os.path.join(app_dir, "build_workspace")
 
-        db = BlobDatabase(xml_path, blobs_dir)
-        print(f"[*] Loaded {len(db.blobs)} blob entries from {xml_path}.")
+        profile = load_profile(profile_path)
+        print(
+            f"[*] Loaded profile '{profile.id}' ({len(profile.applies)} patch rules, "
+            f"{len(profile.replaces)} replacements, {len(profile.registry)} registry tweaks) "
+            f"from {profile.path}."
+        )
 
-        # Enforce fail-fast integrity validation
-        if not db.validate(allow_missing=args.allow_missing_blobs):
+        if not profile.validate(blobs_dir, allow_missing=args.allow_missing_blobs):
             print(
-                "[-] Build aborted due to validation errors. Use --allow-missing-blobs to bypass."
+                "[-] Build aborted due to profile validation errors. Use --allow-missing-blobs to bypass."
             )
             sys.exit(1)
 
-        # Resolve index and boot_only mode
         selected_index = None
         boot_only = args.boot_only
 
@@ -614,7 +589,7 @@ COMMON USAGE EXAMPLES:
             input_iso=args.input_iso,
             output_iso=args.output_iso,
             work_dir=work_dir,
-            db=db,
+            profile=profile,
             blobs_dir=blobs_dir,
             selected_index=selected_index,
             boot_only=boot_only,

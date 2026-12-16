@@ -1,0 +1,131 @@
+popf_version = 1
+id           = "ntoskrnl.sse42"
+legacy_name  = "kernel_sse42"
+title        = "Windows 11 NT Kernel — SSE4.2 & Legacy Timer Fixes"
+summary      = "Converts mandatory SSE4.2 CPUID requirement to optional and fixes nForce/K10 0x5C timer BSODs."
+group        = "Windows 11 (SSE4.2)"
+arch         = "x64"
+targets      = ["Windows/System32/ntoskrnl.exe"]
+
+[patch.cpuid_sse42]
+title    = "Convert SSE4.2 CPUID Requirements Table entry from mandatory (0x0D) to optional (0x0C)"
+option   = "patch_cpuid"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2+ (x64)"
+why = """
+In Windows 11 24H2+, RtlDetectProcessorFeatures walks a 59-entry CPUID Requirements
+Table in .rdata. Entry #6 checks CPUID Leaf 1, Subleaf 0, ECX bit 20 (0x00100000,
+SSE4.2) with Flags = 0x0000000D (Mandatory).
+
+Flipping Flags from 0x0D to 0x0C marks SSE4.2 optional so CPUs with POPCNT but
+without SSE4.2 (AMD Phenom II, Athlon II, K10) boot cleanly without BugCheck 0x5D,
+since the kernel itself does not execute SSE4.2 instructions.
+"""
+match = "first"
+find = """
+  01 00 00 00                       # Leaf = 1
+  00 00 00 00                       # Subleaf = 0
+  00 00 10 00                       # Mask = 0x00100000 (Bit 20: SSE4.2)
+  02 00 00 00                       # Register = 2 (ECX)
+  @flags[ 0D ] 00 00 00             # Flags = 0x0D (Mandatory) -> 0x0C (Optional)
+"""
+write.flags = "0C"
+
+[patch.kiset_feature_bits]
+title    = "NOP KiSetFeatureBits conditional CPU feature jumps"
+option   = "patch_kiset"
+enabled  = false
+required = false
+applies  = "Windows 11 24H2 (early builds; normally unnecessary)"
+why = """
+Optional legacy fallback that NOPs out hardcoded conditional branches in
+KiSetFeatureBits guarding processor feature bits. Disabled by default because
+the .rdata CPUID Requirements Table patch is sufficient on modern 24H2+ builds.
+"""
+match = "first"
+find = """
+  3B C1                             # cmp eax, ecx
+  @j1[ 0F 85 ??*4 ]                 # jne rel32
+  41 0F BA E6 0B                    # bt r14d, 0Bh
+  @j2[ 0F 83 ??*4 ]                 # jae rel32
+  41 0F BA E6 14                    # bt r14d, 14h
+  @j3[ 0F 83 ??*4 ]                 # jae rel32
+  41 0F BA E5 0D                    # bt r13d, 0Dh
+  @j4[ 0F 83 ??*4 ]                 # jae rel32
+  ( ..[9] @j5[ 0F 84 ??*4 ] ( ..[7] @j6[ 0F 85 ??*4 ] | )
+  | ..[22] @j6[ 0F 85 ??*4 ]
+  | )
+"""
+nop = ["j1", "j2", "j3", "j4", "j5", "j6"]
+
+[patch.nforce_hpet_blacklist]
+title    = "Un-blacklist NVIDIA nForce HPET comparators in HalpHpetDiscover"
+option   = "patch_nforce_hpet_blacklist"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2+ (x64)"
+why = """
+In HalpHpetDiscover, Microsoft hardcoded a check for NVIDIA's PCI Vendor ID (0x10DE)
+in the HPET General Capabilities & ID register: `cmp ebx, 0x10DE`. When matched,
+Windows skips comparator enumeration and registers the HPET only as a passive counter
+(Capabilities = 2) rather than an interrupt timer (Capabilities = 0x30).
+
+Because 24H2 removed legacy RTC and 8254 PIT clock support, this leaves nForce boards
+without any platform clock source and causes BugCheck 0x5C. Patching 0x10DE -> 0x0000
+allows Windows to use all NVIDIA HPET timer channels natively.
+"""
+match = "first"
+find = """
+  81 FB @vid[ DE 10 00 00 ]         # cmp ebx, 0x10DE (NVIDIA) -> 0x0000
+"""
+write.vid = "00 00 00 00"
+
+[patch.pcat_clk_removal_workaround]
+title    = "Force HalpApicTimerIsInvariant to return TRUE on AMD Family < 15h"
+option   = "pcat_clk_removal_workaround"
+enabled  = false
+required = false
+applies  = "Windows 11 24H2+ on HPET-less boards (e.g. nForce 3/4/500 + AMD K8/K10)"
+why = """
+On systems completely lacking physical HPET hardware, Windows 11 24H2 requires an
+Invariant Local APIC timer as its clock source. HalpApicTimerIsInvariant checks if
+AMD CPU Family >= 0x15 (Bulldozer); older AMD K8/K10 CPUs (Family 0x0F/0x10) fail,
+causing HalpTimerFindIdealClockSource to return NULL and BugCheck 0x5C.
+
+Replacing the family check with `mov al, 1; add rsp, 0x30; pop rbp; ret` registers
+the Local APIC timer as invariant regardless of CPUID family.
+"""
+match = "first"
+find = """
+  @body[
+    65 48 8B 04 25 20 00 00 00      # mov rax, qword ptr gs:[0x20]
+    80 78 40 15                     # cmp byte ptr [rax + 0x40], 0x15
+  ]
+  @jb[ ( 72 ?? | 0F 82 ??*4 | ) ]   # trailing short/near jb -> NOP if present
+"""
+write.body = """
+  B0 01                             # mov al, 1
+  48 83 C4 30                       # add rsp, 0x30
+  5D                                # pop rbp
+  C3                                # ret
+  90*5                              # nop padding
+"""
+nop = ["jb"]
+
+[patch.debug_loop]
+title          = "Stall KeBugCheckEx with EB FE for QEMU GDB debugging"
+option         = "debug_loop"
+option_aliases = ["enable_debug"]
+enabled        = false
+required       = false
+why            = "Delegates to shared ntoskrnl/debug_loop.popf when debug_loop=true."
+include_popf   = "debug_loop.popf"
+
+[patch.restore_early_bugcheck]
+title          = "Restore Phase -1 early boot bugcheck display in ntoskrnl.exe"
+option         = "restore_early_bugcheck"
+enabled        = false
+required       = false
+why            = "Delegates to shared/early_bugcheck.popf when restore_early_bugcheck=true."
+include_popf   = "../shared/early_bugcheck.popf"

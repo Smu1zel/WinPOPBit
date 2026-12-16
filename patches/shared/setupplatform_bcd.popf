@@ -1,0 +1,266 @@
+popf_version      = 1
+id                = "shared.setupplatform_bcd"
+legacy_name       = "setupplatform_bcd"
+title             = "Windows Setup BCD Injector (setupplatform.dll / Win8.x winsetup.dll)"
+summary           = "Hooks BcdSetElementData(WithFlags) so SafeOS, New OS, and Resume BCD entries created during setup/upgrades automatically receive nointegritychecks and/or nx AlwaysOff."
+group             = "Shared / Setup"
+arch              = "any"
+require_any_match = true
+strict_checksum   = false
+targets           = [
+  "sources/setupplatform.dll",
+  "sources/setupplatform.exe",
+  "sources/winsetup.dll",
+  "sources/install.exe",
+  "sources/upglayer.exe",
+]
+
+[patch.bcd_hook]
+title    = "Hook BcdSetElementData(WithFlags) to inject nointegritychecks / nx AlwaysOff"
+enabled  = true
+required = false
+arch     = "any"
+source   = "patches/asm/bcd_hook_x86_fastcall.s, patches/asm/bcd_hook_x86_win80_ltcg.s, patches/asm/bcd_hook_x86_stdcall_iat.s, patches/asm/bcd_hook_x64_iat.s"
+applies  = "Windows 8.0 / 8.1 / 10 / 11 Setup (x86 & x64)"
+why = """
+During in-place upgrades and clean installs, Windows Setup creates SafeOS
+(winre.wim), New OS, and Resume BCD boot entries in the host system's BCD store
+and hardcodes SafeOS's NX policy to OptIn (0).
+
+Hooking BcdSetElementData / BcdSetElementDataWithFlags intercepts:
+  - BcdOSLoaderInteger_NxPolicy (0x25000020) -> forces AlwaysOff (2)
+  - BcdOSLoaderString_SystemRoot (0x22000002) -> injects DisableIntegrityChecks (0x16000048) = 1
+    and/or NxPolicy = AlwaysOff (2)
+  - BcdLibraryString_ApplicationPath (0x12000002) -> injects DisableIntegrityChecks = 1
+
+Supports all 4 ABI layouts across Windows 8.0 - Windows 11 26300+:
+  1. x86 __fastcall BcdSetElementDataWithFlags (Win8.1 / Win10 1507 - 22H2)
+  2. x86 LTCG BcdSetElementDataWithFlags (Win8.0 winsetup.dll/install.exe/upglayer.exe)
+  3. x86 __stdcall delay-imported bcd.dll!BcdSetElementData (Win10 21390+, PIC zero-reloc)
+  4. x64 delay-imported bcd.dll!BcdSetElementData (Win10/11 x64)
+"""
+op = "setupplatform_bcd_hook"
+
+[patch.bcd_hook.params]
+magic = "WPBD"
+
+# --- x86 __fastcall (Win8.1 / Win10 1507-22H2) ---
+# @popf-asm: patches/asm/bcd_hook_x86_fastcall.s arch=32 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=0 key=x86_fastcall_ni1_nx0_payload fixups=true fixups_key=x86_fastcall_ni1_nx0_fixups
+# BEGIN GENERATED
+x86_fastcall_ni1_nx0_payload = """
+  81 FA 02 00 00 22 74 08 81 FA 02 00 00 12 75 3C
+  53 56 57 89 CB 89 D6 FF 74 24 18 FF 74 24 18 FF
+  74 24 18 E8 24 00 00 00 89 C7 85 FF 78 16 6A 01
+  89 E0 6A 01 50 6A 00 89 D9 BA 48 00 00 16 E8 09
+  00 00 00 58 89 F8 5F 5E 5B C2 0C 00 55 89 E5 E9
+  00 00 00 00 57 50 42 44
+"""
+x86_fastcall_ni1_nx0_fixups = [
+  { offset = 0x50, kind = "rel32", target = "@orig_body" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x86_fastcall.s arch=32 defsym=PATCH_NOINTEGRITY=0,PATCH_NX=1 key=x86_fastcall_ni0_nx1_payload fixups=true fixups_key=x86_fastcall_ni0_nx1_fixups
+# BEGIN GENERATED
+x86_fastcall_ni0_nx1_payload = """
+  81 FA 20 00 00 25 75 18 6A 00 6A 02 89 E0 6A 08
+  50 FF 74 24 14 E8 4E 00 00 00 83 C4 08 C2 0C 00
+  81 FA 02 00 00 22 75 40 53 56 57 89 CB 89 D6 FF
+  74 24 18 FF 74 24 18 FF 74 24 18 E8 28 00 00 00
+  89 C7 85 FF 78 1A 6A 00 6A 02 89 E0 6A 08 50 6A
+  00 89 D9 BA 20 00 00 25 E8 0B 00 00 00 83 C4 08
+  89 F8 5F 5E 5B C2 0C 00 55 89 E5 E9 00 00 00 00
+  57 50 42 44
+"""
+x86_fastcall_ni0_nx1_fixups = [
+  { offset = 0x6C, kind = "rel32", target = "@orig_body" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x86_fastcall.s arch=32 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=1 key=x86_fastcall_ni1_nx1_payload fixups=true fixups_key=x86_fastcall_ni1_nx1_fixups
+# BEGIN GENERATED
+x86_fastcall_ni1_nx1_payload = """
+  81 FA 20 00 00 25 75 18 6A 00 6A 02 89 E0 6A 08
+  50 FF 74 24 14 E8 74 00 00 00 83 C4 08 C2 0C 00
+  81 FA 02 00 00 22 74 08 81 FA 02 00 00 12 75 5E
+  53 56 57 89 CB 89 D6 FF 74 24 18 FF 74 24 18 FF
+  74 24 18 E8 46 00 00 00 89 C7 85 FF 78 38 6A 01
+  89 E0 6A 01 50 6A 00 89 D9 BA 48 00 00 16 E8 2B
+  00 00 00 58 81 FE 02 00 00 22 75 1A 6A 00 6A 02
+  89 E0 6A 08 50 6A 00 89 D9 BA 20 00 00 25 E8 0B
+  00 00 00 83 C4 08 89 F8 5F 5E 5B C2 0C 00 55 89
+  E5 E9 00 00 00 00 57 50 42 44
+"""
+x86_fastcall_ni1_nx1_fixups = [
+  { offset = 0x92, kind = "rel32", target = "@orig_body" },
+]
+# END GENERATED
+
+# --- x86 Windows 8.0 LTCG ---
+# @popf-asm: patches/asm/bcd_hook_x86_win80_ltcg.s arch=32 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=0 key=x86_win80_ltcg_ni1_nx0_payload fixups=true fixups_key=x86_win80_ltcg_ni1_nx0_fixups
+# BEGIN GENERATED
+x86_win80_ltcg_ni1_nx0_payload = """
+  81 7C 24 08 02 00 00 22 74 0A 81 7C 24 08 02 00
+  00 12 75 39 53 56 57 8B 5C 24 10 8B 74 24 14 FF
+  74 24 18 56 53 E8 23 00 00 00 89 C7 85 FF 78 15
+  6A 01 89 E1 6A 01 5A 6A 00 68 48 00 00 16 53 E8
+  09 00 00 00 58 89 F8 5F 5E 5B C2 0C 00 55 89 E5
+  E9 00 00 00 00 57 50 42 44
+"""
+x86_win80_ltcg_ni1_nx0_fixups = [
+  { offset = 0x51, kind = "rel32", target = "@orig_body" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x86_win80_ltcg.s arch=32 defsym=PATCH_NOINTEGRITY=0,PATCH_NX=1 key=x86_win80_ltcg_ni0_nx1_payload fixups=true fixups_key=x86_win80_ltcg_ni0_nx1_fixups
+# BEGIN GENERATED
+x86_win80_ltcg_ni0_nx1_payload = """
+  81 7C 24 08 20 00 00 25 75 20 6A 00 6A 02 89 E1
+  6A 08 5A FF 74 24 14 FF 74 24 14 FF 74 24 14 E8
+  4D 00 00 00 83 C4 08 C2 0C 00 81 7C 24 08 02 00
+  00 22 75 3D 53 56 57 8B 5C 24 10 8B 74 24 14 FF
+  74 24 18 56 53 E8 27 00 00 00 89 C7 85 FF 78 19
+  6A 00 6A 02 89 E1 6A 08 5A 6A 00 68 20 00 00 25
+  53 E8 0B 00 00 00 83 C4 08 89 F8 5F 5E 5B C2 0C
+  00 55 89 E5 E9 00 00 00 00 57 50 42 44
+"""
+x86_win80_ltcg_ni0_nx1_fixups = [
+  { offset = 0x75, kind = "rel32", target = "@orig_body" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x86_win80_ltcg.s arch=32 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=1 key=x86_win80_ltcg_ni1_nx1_payload fixups=true fixups_key=x86_win80_ltcg_ni1_nx1_fixups
+# BEGIN GENERATED
+x86_win80_ltcg_ni1_nx1_payload = """
+  81 7C 24 08 20 00 00 25 75 20 6A 00 6A 02 89 E1
+  6A 08 5A FF 74 24 14 FF 74 24 14 FF 74 24 14 E8
+  74 00 00 00 83 C4 08 C2 0C 00 81 7C 24 08 02 00
+  00 22 74 0A 81 7C 24 08 02 00 00 12 75 5A 53 56
+  57 8B 5C 24 10 8B 74 24 14 FF 74 24 18 56 53 E8
+  44 00 00 00 89 C7 85 FF 78 36 6A 01 89 E1 6A 01
+  5A 6A 00 68 48 00 00 16 53 E8 2A 00 00 00 58 81
+  FE 02 00 00 22 75 19 6A 00 6A 02 89 E1 6A 08 5A
+  6A 00 68 20 00 00 25 53 E8 0B 00 00 00 83 C4 08
+  89 F8 5F 5E 5B C2 0C 00 55 89 E5 E9 00 00 00 00
+  57 50 42 44
+"""
+x86_win80_ltcg_ni1_nx1_fixups = [
+  { offset = 0x9C, kind = "rel32", target = "@orig_body" },
+]
+# END GENERATED
+
+# --- x86 __stdcall delay-imported IAT (Win10 21390+) ---
+# @popf-asm: patches/asm/bcd_hook_x86_stdcall_iat.s arch=32 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=0 key=x86_stdcall_iat_ni1_nx0_payload fixups=true fixups_key=x86_stdcall_iat_ni1_nx0_fixups
+# BEGIN GENERATED
+x86_stdcall_iat_ni1_nx0_payload = """
+  8B 54 24 08 81 FA 02 00 00 22 74 08 81 FA 02 00
+  00 12 75 39 53 56 57 8B 5C 24 10 89 D6 FF 74 24
+  1C FF 74 24 1C 56 53 E8 21 00 00 00 89 C7 85 FF
+  78 13 6A 01 89 E0 6A 01 50 68 48 00 00 16 53 E8
+  09 00 00 00 58 89 F8 5F 5E 5B C2 10 00 E8 00 00
+  00 00 58 FF A0 00 00 00 00 57 50 42 44
+"""
+x86_stdcall_iat_ni1_nx0_fixups = [
+  { offset = 0x55, kind = "delta32", target = "@iat_bcd", base = 0x52 },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x86_stdcall_iat.s arch=32 defsym=PATCH_NOINTEGRITY=0,PATCH_NX=1 key=x86_stdcall_iat_ni0_nx1_payload fixups=true fixups_key=x86_stdcall_iat_ni0_nx1_fixups
+# BEGIN GENERATED
+x86_stdcall_iat_ni0_nx1_payload = """
+  8B 54 24 08 81 FA 20 00 00 25 75 19 6A 00 6A 02
+  89 E0 6A 08 50 52 FF 74 24 18 E8 4B 00 00 00 83
+  C4 08 C2 10 00 81 FA 02 00 00 22 75 3D 53 56 57
+  8B 5C 24 10 89 D6 FF 74 24 1C FF 74 24 1C 56 53
+  E8 25 00 00 00 89 C7 85 FF 78 17 6A 00 6A 02 89
+  E0 6A 08 50 68 20 00 00 25 53 E8 0B 00 00 00 83
+  C4 08 89 F8 5F 5E 5B C2 10 00 E8 00 00 00 00 58
+  FF A0 00 00 00 00 57 50 42 44
+"""
+x86_stdcall_iat_ni0_nx1_fixups = [
+  { offset = 0x72, kind = "delta32", target = "@iat_bcd", base = 0x6F },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x86_stdcall_iat.s arch=32 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=1 key=x86_stdcall_iat_ni1_nx1_payload fixups=true fixups_key=x86_stdcall_iat_ni1_nx1_fixups
+# BEGIN GENERATED
+x86_stdcall_iat_ni1_nx1_payload = """
+  8B 54 24 08 81 FA 20 00 00 25 75 19 6A 00 6A 02
+  89 E0 6A 08 50 52 FF 74 24 18 E8 6E 00 00 00 83
+  C4 08 C2 10 00 81 FA 02 00 00 22 74 08 81 FA 02
+  00 00 12 75 58 53 56 57 8B 5C 24 10 89 D6 FF 74
+  24 1C FF 74 24 1C 56 53 E8 40 00 00 00 89 C7 85
+  FF 78 32 6A 01 89 E0 6A 01 50 68 48 00 00 16 53
+  E8 28 00 00 00 58 81 FE 02 00 00 22 75 17 6A 00
+  6A 02 89 E0 6A 08 50 68 20 00 00 25 53 E8 0B 00
+  00 00 83 C4 08 89 F8 5F 5E 5B C2 10 00 E8 00 00
+  00 00 58 FF A0 00 00 00 00 57 50 42 44
+"""
+x86_stdcall_iat_ni1_nx1_fixups = [
+  { offset = 0x95, kind = "delta32", target = "@iat_bcd", base = 0x92 },
+]
+# END GENERATED
+
+# --- x64 delay-imported IAT (Win10/11 x64) ---
+# @popf-asm: patches/asm/bcd_hook_x64_iat.s arch=64 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=0 key=x64_iat_ni1_nx0_payload fixups=true fixups_key=x64_iat_ni1_nx0_fixups
+# BEGIN GENERATED
+x64_iat_ni1_nx0_payload = """
+  81 FA 02 00 00 22 74 08 81 FA 02 00 00 12 75 43
+  53 56 57 48 83 EC 30 48 89 CB 89 D6 FF 15 00 00
+  00 00 89 C7 85 FF 78 21 C7 44 24 20 01 00 00 00
+  48 89 D9 BA 48 00 00 16 4C 8D 44 24 20 41 B9 01
+  00 00 00 FF 15 00 00 00 00 89 F8 48 83 C4 30 5F
+  5E 5B C3 FF 25 00 00 00 00 57 50 42 44
+"""
+x64_iat_ni1_nx0_fixups = [
+  { offset = 0x1E, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x45, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x55, kind = "rel32", target = "@iat_bcd" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x64_iat.s arch=64 defsym=PATCH_NOINTEGRITY=0,PATCH_NX=1 key=x64_iat_ni0_nx1_payload fixups=true fixups_key=x64_iat_ni0_nx1_fixups
+# BEGIN GENERATED
+x64_iat_ni0_nx1_payload = """
+  81 FA 20 00 00 25 75 23 48 83 EC 38 48 C7 44 24
+  20 02 00 00 00 4C 8D 44 24 20 41 B9 08 00 00 00
+  FF 15 00 00 00 00 48 83 C4 38 C3 81 FA 02 00 00
+  22 75 44 53 56 57 48 83 EC 30 48 89 CB 89 D6 FF
+  15 00 00 00 00 89 C7 85 FF 78 22 48 C7 44 24 20
+  02 00 00 00 48 89 D9 BA 20 00 00 25 4C 8D 44 24
+  20 41 B9 08 00 00 00 FF 15 00 00 00 00 89 F8 48
+  83 C4 30 5F 5E 5B C3 FF 25 00 00 00 00 57 50 42
+  44
+"""
+x64_iat_ni0_nx1_fixups = [
+  { offset = 0x22, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x41, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x69, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x79, kind = "rel32", target = "@iat_bcd" },
+]
+# END GENERATED
+
+# @popf-asm: patches/asm/bcd_hook_x64_iat.s arch=64 defsym=PATCH_NOINTEGRITY=1,PATCH_NX=1 key=x64_iat_ni1_nx1_payload fixups=true fixups_key=x64_iat_ni1_nx1_fixups
+# BEGIN GENERATED
+x64_iat_ni1_nx1_payload = """
+  81 FA 20 00 00 25 75 23 48 83 EC 38 48 C7 44 24
+  20 02 00 00 00 4C 8D 44 24 20 41 B9 08 00 00 00
+  FF 15 00 00 00 00 48 83 C4 38 C3 81 FA 02 00 00
+  22 74 08 81 FA 02 00 00 12 75 6D 53 56 57 48 83
+  EC 30 48 89 CB 89 D6 FF 15 00 00 00 00 89 C7 85
+  FF 78 4B C7 44 24 20 01 00 00 00 48 89 D9 BA 48
+  00 00 16 4C 8D 44 24 20 41 B9 01 00 00 00 FF 15
+  00 00 00 00 81 FE 02 00 00 22 75 22 48 C7 44 24
+  20 02 00 00 00 48 89 D9 BA 20 00 00 25 4C 8D 44
+  24 20 41 B9 08 00 00 00 FF 15 00 00 00 00 89 F8
+  48 83 C4 30 5F 5E 5B C3 FF 25 00 00 00 00 57 50
+  42 44
+"""
+x64_iat_ni1_nx1_fixups = [
+  { offset = 0x22, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x49, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x70, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0x9A, kind = "rel32", target = "@iat_bcd" },
+  { offset = 0xAA, kind = "rel32", target = "@iat_bcd" },
+]
+# END GENERATED

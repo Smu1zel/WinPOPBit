@@ -1,16 +1,18 @@
 """
 Patcher Registry and handler exports.
-All patcher submodules are imported here so that their @register_patcher decorators run.
+Auto-discovers all declarative `.popf` patch files under `patches/`.
 """
+
+from pathlib import Path
+
+from ..core.engine import load_all_popf_handlers
+from ..utils import get_app_dir
 
 PATCHER_REGISTRY = {}
 
 
 def register_patcher(name: str):
-    """
-    Decorator to register a custom patch handler function.
-    Enables plug-and-play extensibility for custom XML profiles.
-    """
+    """Decorator to register a custom patch handler function."""
 
     def decorator(fn):
         PATCHER_REGISTRY[name] = fn
@@ -19,17 +21,11 @@ def register_patcher(name: str):
     return decorator
 
 
-# Auto-register all patch modules
-from . import kernel_sse42
-from . import kernel_nx
-from . import winload
-from . import winload_nx
-from . import winload_pae
-from . import hal_nx
-from . import refs_cache
-from . import provtool
-from . import early_bugcheck
-from . import setup_nx
-from . import setupplatform_bcd
-from . import win8_setup_bypass
-from . import win11_setup_bypass
+def _find_patches_dir() -> Path:
+    for cand in (Path(get_app_dir()) / "patches", Path(__file__).resolve().parents[2] / "patches"):
+        if cand.is_dir():
+            return cand
+    return Path(__file__).resolve().parents[2] / "patches"
+
+
+PATCHER_REGISTRY.update(load_all_popf_handlers(_find_patches_dir()))
