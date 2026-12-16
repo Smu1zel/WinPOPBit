@@ -29,3 +29,6 @@ from . import hal_nx
 from . import refs_cache
 from . import provtool
 from . import early_bugcheck
+from . import setup_nx
+from . import setupplatform_bcd
+from . import win11_setup_bypass

@@ -17,10 +17,11 @@ class BlobItem:
         patcher: str = None,
         enabled: bool = True,
         options: dict = None,
+        scope: str = "wim",
     ):
         self.id = blob_id
         self.action = action  # 'patch', 'replace', 'ignore'
-        self.target = target  # Relative target path inside mounted WIM (e.g. Windows/System32/ntoskrnl.exe)
+        self.target = target  # Relative target path inside mounted WIM or ISO root
         self.description = description
         self.filename = (
             filename  # Filename inside blobs/ directory (for action="replace")
@@ -28,6 +29,7 @@ class BlobItem:
         self.patcher = patcher  # Registered patch handler name (for action="patch")
         self.enabled = enabled
         self.options = options or {}
+        self.scope = scope  # 'wim' (default), 'iso', or 'both'
 
 
 DEFAULT_BCD_COMMANDS = [
@@ -62,6 +64,7 @@ class BlobDatabase:
             enabled = blob_elem.get("enabled", "true").lower() == "true"
             patcher = blob_elem.get("patcher")
             filename = blob_elem.get("file")
+            scope = blob_elem.get("scope", "wim").lower()
 
             target_elem = blob_elem.find("Target")
             target = (
@@ -100,6 +103,7 @@ class BlobDatabase:
                 patcher=patcher,
                 enabled=enabled,
                 options=options,
+                scope=scope,
             )
             self.blobs[b_id] = blob
 
@@ -129,6 +133,11 @@ class BlobDatabase:
         for b_id, blob in self.blobs.items():
             if not blob.enabled:
                 continue
+
+            if blob.scope not in ("wim", "iso", "both"):
+                errors.append(
+                    f"Blob '{b_id}' has invalid scope '{blob.scope}'. Must be 'wim', 'iso', or 'both'."
+                )
 
             if blob.action == "replace":
                 if not blob.filename:

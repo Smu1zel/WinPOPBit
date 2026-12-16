@@ -91,15 +91,17 @@ class WimMountSession:
         )
 
     def apply_blobs(self, db: BlobDatabase, blobs_dir: str):
-        """Applies all enabled blobs to the staged WIM files using options from badblobs.xml."""
-        enabled = [b for b in db.blobs.values() if b.enabled]
+        """Applies all enabled WIM-scoped blobs to the staged WIM files using options from badblobs.xml."""
+        enabled = [
+            b for b in db.blobs.values() if b.enabled and b.scope in ("wim", "both")
+        ]
         if enabled:
             self.stage(*[b.target for b in enabled])
 
         patched_inodes = set()
 
         for b_id, blob in db.blobs.items():
-            if not blob.enabled:
+            if not blob.enabled or blob.scope not in ("wim", "both"):
                 continue
 
             target_full_path = os.path.join(self.mount_dir, _wim_rel(blob.target))

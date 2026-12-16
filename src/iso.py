@@ -18,6 +18,7 @@ from .wimlib import find_wimlib, run_wimlib, get_image_indexes
 from .sevenzip import find_7zip, extract_iso
 from .database import BlobDatabase
 from .bcd import apply_bcd_commands
+from .patchers import PATCHER_REGISTRY
 
 
 def get_oscdimg_version(bin_path: str) -> float:
@@ -152,6 +153,72 @@ def find_oscdimg(custom_path: str = None) -> str:
 
     # 4. Automatic on-demand download from Microsoft CDN
     return download_adk_oscdimg(tools_dir)
+
+
+def apply_iso_blobs(iso_files_dir: str, db: BlobDatabase, blobs_dir: str):
+    """
+    Applies enabled ISO-scoped (`scope="iso"` or `scope="both"`) blobs directly
+    to files inside the extracted ISO media directory (e.g. `sources\\appraiser.dll`,
+    `sources\\appraiserwc.dll`, `sources\\setupplatform.dll` used during in-place upgrades).
+    """
+    if not db:
+        return
+
+    iso_blobs = [
+        (b_id, b)
+        for b_id, b in db.blobs.items()
+        if b.enabled and b.scope in ("iso", "both")
+    ]
+    if not iso_blobs:
+        return
+
+    print("\n" + "=" * 70)
+    print("STEP 2B: Patching ISO Setup Files (In-Place Upgrade Compatibility)")
+    print("=" * 70)
+
+    for b_id, blob in iso_blobs:
+        rel_target = blob.target.replace("/", os.sep).lstrip("\\/")
+        target_full_path = os.path.join(iso_files_dir, rel_target)
+
+        if blob.action == "patch":
+            if blob.patcher not in PATCHER_REGISTRY:
+                print(
+                    f"  [-] Error: Unregistered patcher '{blob.patcher}' for ISO blob '{b_id}'."
+                )
+                continue
+            if not os.path.exists(target_full_path):
+                print(
+                    f"  [-] ISO target '{blob.target}' not found in media. Skipping."
+                )
+                continue
+            print(
+                f"  [+] Executing patch handler '{blob.patcher}' on ISO file '{b_id}' at {blob.target}..."
+            )
+            clear_readonly(target_full_path)
+            take_ownership_and_grant(target_full_path)
+            handler = PATCHER_REGISTRY[blob.patcher]
+            if not handler(target_full_path, target_full_path, **blob.options):
+                raise RuntimeError(
+                    f"Patch handler '{blob.patcher}' failed on ISO file '{b_id}' ({blob.target})."
+                )
+        elif blob.action == "replace":
+            replacement_path = os.path.join(blobs_dir, blob.filename)
+            if not os.path.exists(replacement_path):
+                print(
+                    f"  [-] Warning: Replacement blob '{blob.filename}' missing. Skipping ISO blob '{b_id}'."
+                )
+                continue
+            if not os.path.exists(target_full_path):
+                print(
+                    f"  [-] ISO target '{blob.target}' does not exist in media. Skipping."
+                )
+                continue
+            print(
+                f"  [+] Replacing ISO file '{b_id}' with {blob.filename} -> {blob.target}..."
+            )
+            clear_readonly(target_full_path)
+            take_ownership_and_grant(target_full_path)
+            shutil.copy2(replacement_path, target_full_path)
 
 
 def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
@@ -626,6 +693,11 @@ def build_iso(
         dest_install_wim = os.path.join(iso_files_dir, "sources", "install.wim")
         safe_replace_file(local_install_wim, dest_install_wim)
         print("[+] Install image patch complete.")
+
+    # -------------------------------------------------------------------------
+    # PART 2B: PATCH ISO ROOT SETUP FILES (e.g. sources\appraiser*.dll, sources\setupplatform.dll)
+    # -------------------------------------------------------------------------
+    apply_iso_blobs(iso_files_dir, db, blobs_dir)
 
     # -------------------------------------------------------------------------
     # PART 3: BCD STORES CONFIGURATION

@@ -120,6 +120,34 @@
         </Options>
     </Blob>
 
+    <!-- Windows 10 Setup In-Place Upgrade Compatibility (ISO sources\ and boot.wim Index 2 \sources\) -->
+    <!-- Bypasses IsProcessorFeaturePresent(PF_NX_ENABLED) check in appraiser*.dll so upgrades from Windows 7 succeed on non-NX CPUs -->
+    <Blob id="setup_appraiser" action="patch" patcher="setup_nx" scope="both" enabled="true">
+        <Target>sources/appraiser.dll</Target>
+        <Description>Windows 10 Setup Compatibility Appraiser (Bypasses CPU NX check for in-place upgrades)</Description>
+        <Options>
+            <Option name="bypass_nx" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="setup_appraiserwc" action="patch" patcher="setup_nx" scope="both" enabled="true">
+        <Target>sources/appraiserwc.dll</Target>
+        <Description>Windows 10 Setup Compatibility Appraiser WC (Bypasses CPU NX check for in-place upgrades)</Description>
+        <Options>
+            <Option name="bypass_nx" value="true" />
+        </Options>
+    </Blob>
+
+    <!-- Hooks setupplatform.dll BCD writes so SafeOS, NewOS, and Resume entries created during in-place upgrades automatically get nointegritychecks Yes and nx AlwaysOff -->
+    <Blob id="setup_platform_bcd" action="patch" patcher="setupplatform_bcd" scope="both" enabled="true">
+        <Target>sources/setupplatform.dll</Target>
+        <Description>Windows Setup Platform (Automatically sets nointegritychecks Yes and nx AlwaysOff on upgrade BCD entries)</Description>
+        <Options>
+            <Option name="patch_nointegritychecks" value="true" />
+            <Option name="patch_nx_policy" value="true" />
+        </Options>
+    </Blob>
+
     <!-- BCD Store Configuration -->
     <!-- Commands executed against both BIOS (boot\bcd) and UEFI (efi\microsoft\boot\bcd) stores via bcdedit -->
     <Bcd>

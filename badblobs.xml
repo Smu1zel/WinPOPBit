@@ -89,6 +89,41 @@
         </Options>
     </Blob>
 
+    <!-- Windows Setup Platform: Automatically injects nointegritychecks Yes into BCD entries created during in-place upgrades -->
+    <Blob id="setup_platform_bcd" action="patch" patcher="setupplatform_bcd" scope="both" enabled="true">
+        <Target>sources/setupplatform.dll</Target>
+        <Description>Windows Setup Platform (Automatically sets nointegritychecks Yes on upgrade BCD entries)</Description>
+        <Options>
+            <Option name="patch_nointegritychecks" value="true" />
+            <Option name="patch_nx_policy" value="false" />
+        </Options>
+    </Blob>
+
+    <!-- Windows 11 Setup Hardware Requirement Bypasses (both ISO sources/ for upgrades and boot.wim Index 2 for clean installs) -->
+    <!-- Bypasses SSE4.2, POPCNT, TPM, UEFI, Secure Boot, RAM, Disk, CPU model (CpuFms), and minimum CPU core count -->
+    <Blob id="win11_hwreqchk" action="patch" patcher="win11_hwreqchk" scope="both" enabled="true">
+        <Target>sources/hwreqchk.dll</Target>
+        <Description>Windows 11 Hardware Requirement Check (Bypasses SSE4.2, POPCNT, TPM, Secure Boot, RAM, CPU model, core count)</Description>
+        <Options>
+            <Option name="sanitize_sysinfo" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="win11_setupcompat" action="patch" patcher="win11_setupcompat" scope="both" enabled="true">
+        <Target>sources/setupcompat.dll</Target>
+        <Description>Windows 11 Setup Compatibility Engine (Bypasses UEFI, Secure Boot, TPM, CPU model, and LabConfig/HWReq checks in New Setup UI and upgrades)</Description>
+    </Blob>
+
+    <Blob id="win11_winsetup" action="patch" patcher="win11_winsetup" scope="both" enabled="true">
+        <Target>sources/winsetup.dll</Target>
+        <Description>Windows 11 Legacy Setup UI (Bypasses RAM, CPU, Secure Boot, and TPM checks in boot.wim)</Description>
+    </Blob>
+
+    <Blob id="win11_appraiserres" action="patch" patcher="win11_appraiserres" scope="both" enabled="true">
+        <Target>sources/appraiserres.dll</Target>
+        <Description>Windows 11 Appraiser Rules (Bypasses SSE4.2, POPCNT, TPM, UEFI/Secure Boot, RAM, CPU model, and core count rules for upgrades)</Description>
+    </Blob>
+
     <!-- BCD Store Configuration -->
     <!-- Commands executed against both BIOS (boot\bcd) and UEFI (efi\microsoft\boot\bcd) stores via bcdedit -->
     <Bcd>
