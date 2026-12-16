@@ -14,9 +14,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <wchar.h>
 #include <stddef.h>
-#include <stdlib.h>
 
 #ifndef PATHCCH_MAX_CCH
 #define PATHCCH_MAX_CCH 0x8000
@@ -53,8 +51,37 @@ HRESULT WINAPI PathCchRemoveFileSpec(PWSTR pszPath, size_t cchPath);
 BOOL WINAPI PathIsUNCEx(PCWSTR pszPath, PCWSTR *ppszServer);
 
 /* ------------------------------------------------------------------------- */
-/* Internal helpers                                                          */
+/* Internal helpers (CRT-free so the DLL imports only kernel32.dll)          */
 /* ------------------------------------------------------------------------- */
+
+static size_t shim_wcslen(PCWSTR s) {
+    size_t n = 0;
+    while (s[n] != L'\0') {
+        n++;
+    }
+    return n;
+}
+
+static void shim_wmemcpy(PWSTR dst, PCWSTR src, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        dst[i] = src[i];
+    }
+}
+
+static void shim_wmemmove(PWSTR dst, PCWSTR src, size_t n) {
+    if (dst == src || n == 0) {
+        return;
+    }
+    if (dst < src) {
+        for (size_t i = 0; i < n; i++) {
+            dst[i] = src[i];
+        }
+    } else {
+        for (size_t i = n; i > 0; i--) {
+            dst[i - 1] = src[i - 1];
+        }
+    }
+}
 
 static BOOL is_ascii_alpha(WCHAR c) {
     return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
@@ -359,13 +386,13 @@ HRESULT WINAPI PathCchStripPrefix(PWSTR pszPath, size_t cchPath) {
         size_t rest_len = len - 8;
         pszPath[0] = L'\\';
         pszPath[1] = L'\\';
-        wmemmove(pszPath + 2, pszPath + 8, rest_len + 1);
+        shim_wmemmove(pszPath + 2, pszPath + 8, rest_len + 1);
         return S_OK;
     }
     if (is_drive_prefix(pszPath + 4)) {
         /* \\?\C:\... -> C:\... */
         size_t rest_len = len - 4;
-        wmemmove(pszPath, pszPath + 4, rest_len + 1);
+        shim_wmemmove(pszPath, pszPath + 4, rest_len + 1);
         return S_OK;
     }
     return S_FALSE;
@@ -414,7 +441,7 @@ HRESULT WINAPI PathCchCanonicalizeEx(
         return E_INVALIDARG;
     }
 
-    size_t in_len = wcslen(pszPathIn);
+    size_t in_len = shim_wcslen(pszPathIn);
     if (in_len >= PATHCCH_MAX_CCH) {
         pszPathOut[0] = L'\0';
         return HR_FILENAME_EXCED_RANGE;
@@ -497,7 +524,7 @@ HRESULT WINAPI PathCchCanonicalizeEx(
 
     size_t pos = 0;
     if (root_len > 0) {
-        wmemcpy(tmp, pszPathIn, root_len);
+        shim_wmemcpy(tmp, pszPathIn, root_len);
         pos = root_len;
     }
 
@@ -507,7 +534,7 @@ HRESULT WINAPI PathCchCanonicalizeEx(
             tmp[pos++] = L'\\';
         }
         if (pos + segs[i].len >= PATHCCH_MAX_CCH) goto too_long;
-        wmemcpy(tmp + pos, segs[i].start, segs[i].len);
+        shim_wmemcpy(tmp + pos, segs[i].start, segs[i].len);
         pos += segs[i].len;
     }
 
@@ -529,11 +556,11 @@ HRESULT WINAPI PathCchCanonicalizeEx(
         if (is_extended_unc(tmp) && (pos - 6) < MAX_PATH) {
             tmp[0] = L'\\';
             tmp[1] = L'\\';
-            wmemmove(tmp + 2, tmp + 8, (pos - 8) + 1);
+            shim_wmemmove(tmp + 2, tmp + 8, (pos - 8) + 1);
             pos -= 6;
             has_ext = FALSE;
         } else if (is_drive_prefix(tmp + 4) && (pos - 4) < MAX_PATH) {
-            wmemmove(tmp, tmp + 4, (pos - 4) + 1);
+            shim_wmemmove(tmp, tmp + 4, (pos - 4) + 1);
             pos -= 4;
             has_ext = FALSE;
         }
@@ -554,15 +581,15 @@ HRESULT WINAPI PathCchCanonicalizeEx(
         if (tmp[0] == L'\\' && tmp[1] == L'\\') {
             /* \\server\share -> \\?\UNC\server\share (+6 chars) */
             if (pos + 6 >= PATHCCH_MAX_CCH) goto too_long;
-            wmemmove(tmp + 8, tmp + 2, pos - 1); /* includes NUL */
-            wmemcpy(tmp, L"\\\\?\\UNC\\", 8);
+            shim_wmemmove(tmp + 8, tmp + 2, pos - 1); /* includes NUL */
+            shim_wmemcpy(tmp, L"\\\\?\\UNC\\", 8);
             pos += 6;
             has_ext = TRUE;
         } else if (is_drive_prefix(tmp) && tmp[2] == L'\\') {
             /* C:\... -> \\?\C:\... (+4 chars) */
             if (pos + 4 >= PATHCCH_MAX_CCH) goto too_long;
-            wmemmove(tmp + 4, tmp, pos + 1);
-            wmemcpy(tmp, L"\\\\?\\", 4);
+            shim_wmemmove(tmp + 4, tmp, pos + 1);
+            shim_wmemcpy(tmp, L"\\\\?\\", 4);
             pos += 4;
             has_ext = TRUE;
         }
@@ -579,7 +606,7 @@ HRESULT WINAPI PathCchCanonicalizeEx(
         return STRSAFE_E_INSUFFICIENT_BUFFER;
     }
 
-    wmemcpy(pszPathOut, tmp, pos + 1);
+    shim_wmemcpy(pszPathOut, tmp, pos + 1);
     HeapFree(GetProcessHeap(), 0, tmp);
     HeapFree(GetProcessHeap(), 0, segs);
     return S_OK;
@@ -645,7 +672,7 @@ HRESULT WINAPI PathCchCombineEx(
         size_t in_root = measure_root(pszPathIn, NULL);
         if (in_root > 0) {
             if (in_root >= PATHCCH_MAX_CCH) goto join_too_long;
-            wmemcpy(joined, pszPathIn, in_root);
+            shim_wmemcpy(joined, pszPathIn, in_root);
             pos = in_root;
             if (pos > 0 && joined[pos - 1] == L'\\') {
                 pszMore++; /* avoid double backslash */
@@ -653,9 +680,9 @@ HRESULT WINAPI PathCchCombineEx(
         }
     } else {
         /* Standard relative join: pszPathIn + '\' + pszMore */
-        size_t in_len = wcslen(pszPathIn);
+        size_t in_len = shim_wcslen(pszPathIn);
         if (in_len >= PATHCCH_MAX_CCH) goto join_too_long;
-        wmemcpy(joined, pszPathIn, in_len);
+        shim_wmemcpy(joined, pszPathIn, in_len);
         pos = in_len;
         if (pos > 0 && joined[pos - 1] != L'\\' && !(pos == 2 && is_drive_prefix(joined))) {
             if (pos + 1 >= PATHCCH_MAX_CCH) goto join_too_long;
@@ -663,9 +690,9 @@ HRESULT WINAPI PathCchCombineEx(
         }
     }
 
-    size_t more_len = wcslen(pszMore);
+    size_t more_len = shim_wcslen(pszMore);
     if (pos + more_len >= PATHCCH_MAX_CCH) goto join_too_long;
-    wmemcpy(joined + pos, pszMore, more_len + 1);
+    shim_wmemcpy(joined + pos, pszMore, more_len + 1);
 
     HRESULT hr = PathCchCanonicalizeEx(pszPathOut, cchPathOut, joined, dwFlags);
     HeapFree(GetProcessHeap(), 0, joined);
@@ -718,14 +745,14 @@ HRESULT WINAPI PathCchAddExtension(PWSTR pszPath, size_t cchPath, PCWSTR pszExt)
 
     size_t len = (size_t)(ext - pszPath);
     BOOL need_dot = (pszExt[0] != L'.' && pszExt[0] != L'\0');
-    size_t ext_len = wcslen(pszExt);
+    size_t ext_len = shim_wcslen(pszExt);
     if (ext_len == 0) return S_FALSE;
 
     size_t total = len + (need_dot ? 1 : 0) + ext_len;
     if (total + 1 > cchPath) return STRSAFE_E_INSUFFICIENT_BUFFER;
 
     if (need_dot) pszPath[len++] = L'.';
-    wmemcpy(pszPath + len, pszExt, ext_len + 1);
+    shim_wmemcpy(pszPath + len, pszExt, ext_len + 1);
     return S_OK;
 }
 
@@ -737,12 +764,12 @@ HRESULT WINAPI PathCchRenameExtension(PWSTR pszPath, size_t cchPath, PCWSTR pszE
 
     size_t base_len = (size_t)(ext - pszPath);
     BOOL need_dot = (pszExt[0] != L'.' && pszExt[0] != L'\0');
-    size_t ext_len = wcslen(pszExt);
+    size_t ext_len = shim_wcslen(pszExt);
     size_t total = base_len + (need_dot ? 1 : 0) + ext_len;
     if (total + 1 > cchPath) return STRSAFE_E_INSUFFICIENT_BUFFER;
 
     if (need_dot) pszPath[base_len++] = L'.';
-    wmemcpy(pszPath + base_len, pszExt, ext_len + 1);
+    shim_wmemcpy(pszPath + base_len, pszExt, ext_len + 1);
     return S_OK;
 }
 
@@ -762,13 +789,13 @@ HRESULT WINAPI PathAllocCanonicalize(
         return hr;
     }
 
-    size_t need = wcslen(buf) + 1;
+    size_t need = shim_wcslen(buf) + 1;
     PWSTR exact = (PWSTR)LocalAlloc(LMEM_FIXED, need * sizeof(WCHAR));
     if (!exact) {
         LocalFree(buf);
         return E_OUTOFMEMORY;
     }
-    wmemcpy(exact, buf, need);
+    shim_wmemcpy(exact, buf, need);
     LocalFree(buf);
     *ppszPathOut = exact;
     return S_OK;
@@ -789,13 +816,13 @@ HRESULT WINAPI PathAllocCombine(
         return hr;
     }
 
-    size_t need = wcslen(buf) + 1;
+    size_t need = shim_wcslen(buf) + 1;
     PWSTR exact = (PWSTR)LocalAlloc(LMEM_FIXED, need * sizeof(WCHAR));
     if (!exact) {
         LocalFree(buf);
         return E_OUTOFMEMORY;
     }
-    wmemcpy(exact, buf, need);
+    shim_wmemcpy(exact, buf, need);
     LocalFree(buf);
     *ppszPathOut = exact;
     return S_OK;

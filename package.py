@@ -119,7 +119,7 @@ def build_win7_shim(root_dir: Path, build_dir: Path, gcc_exe: str = None) -> Pat
 
     build_dir.mkdir(parents=True, exist_ok=True)
     out_dll = build_dir / "api-ms-win-core-path-l1-1-0.dll"
-    print(f"[*] Building MIT Win7 shim ({out_dll.name}) with {gcc}...")
+    print(f"[*] Building MIT Win7 shim ({out_dll.name}) with {gcc}...", flush=True)
     cmd = [
         gcc,
         "-O2",
@@ -127,9 +127,12 @@ def build_win7_shim(root_dir: Path, build_dir: Path, gcc_exe: str = None) -> Pat
         "-Wextra",
         "-Werror",
         "-std=c99",
+        "-fno-builtin",
+        "-fno-tree-loop-distribute-patterns",
         "-shared",
         "-s",
-        "-static-libgcc",
+        "-nostdlib",
+        "-Wl,--entry,DllMain",
         "-Wl,--kill-at",
         "-o",
         str(out_dll),
@@ -142,7 +145,7 @@ def build_win7_shim(root_dir: Path, build_dir: Path, gcc_exe: str = None) -> Pat
         print(f"[-] Error: Failed to compile Win7 shim DLL (exit {res.returncode}).")
         sys.exit(1)
 
-    print(f"[+] Built Win7 shim: {out_dll} ({out_dll.stat().st_size:,} bytes)")
+    print(f"[+] Built Win7 shim: {out_dll} ({out_dll.stat().st_size:,} bytes)", flush=True)
     return out_dll
 
 
@@ -153,7 +156,7 @@ def audit_win7_imports(python_exe: str, shim_dll: Path):
          api-ms-win-core-path-l1-1-0.dll is exported by our MIT shim.
       2. No unexpected non-CRT api-ms-win-* DLLs or Win8+ kernel32 static
          imports are present in the Python 3.11 runtime.
-      3. Our shim DLL itself only imports Win7-native kernel32.dll + msvcrt.dll.
+      3. Our shim DLL itself only imports kernel32.dll (zero CRT dependency).
     """
     audit_code = r"""
 import glob, os, sys, pefile
@@ -173,7 +176,7 @@ shim_imports = {
 }
 shim_pe.close()
 
-unexpected_shim_dlls = shim_imports - {"kernel32.dll", "msvcrt.dll"}
+unexpected_shim_dlls = shim_imports - {"kernel32.dll"}
 if unexpected_shim_dlls:
     print("[-] Win7 shim imports non-baseline DLLs:", sorted(unexpected_shim_dlls))
     sys.exit(1)

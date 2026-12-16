@@ -1,6 +1,6 @@
 CC ?= gcc
-CFLAGS = -O2 -Wall -Wextra -Werror -std=c99
-LDFLAGS = -shared -s -static-libgcc -Wl,--kill-at
+CFLAGS = -O2 -Wall -Wextra -Werror -std=c99 -fno-builtin -fno-tree-loop-distribute-patterns
+LDFLAGS = -shared -s -nostdlib -Wl,--entry,DllMain -Wl,--kill-at
 
 TARGET = api-ms-win-core-path-l1-1-0.dll
 
