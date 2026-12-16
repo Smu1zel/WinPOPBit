@@ -286,6 +286,134 @@ def _assemble_x86_fastcall_cave(
     return bytes(code)
 
 
+def _assemble_x86_win80_ltcg_cave(
+    cave_rva: int,
+    orig_body_rva: int,
+    patch_nointegritychecks: bool,
+    patch_nx_policy: bool,
+) -> bytes:
+    """
+    Assembles a position-independent x86 hook for Windows 8.0's LTCG-compiled
+    BcdSetElementDataWithFlags(ecx=buf, edx=size, [esp+4]=obj, [esp+8]=elem, [esp+12]=flags)
+    returning with `ret 0x0C` (used in Win8.0 x86 winsetup.dll, install.exe, upglayer.exe).
+    """
+    code = bytearray()
+
+    def emit(b: bytes):
+        code.extend(b)
+
+    call_orig_fixups = []
+    jne_call_orig_fixups = []
+
+    # 1. Intercept NxPolicy (0x25000020) -> force AlwaysOff (2)
+    j_chk_os = None
+    if patch_nx_policy:
+        # cmp dword ptr [esp+8], 0x25000020; jne .chk_os
+        emit(b"\x81\x7C\x24\x08" + struct.pack("<I", BCD_OSLOADER_NX_POLICY))
+        emit(b"\x75")
+        j_chk_os = len(code)
+        emit(b"\x00")
+        # push 0; push 2; mov ecx, esp; push 8; pop edx
+        emit(b"\x6A\x00\x6A\x02\x89\xE1\x6A\x08\x5A")
+        # push [esp+0x14] (flags); push [esp+0x14] (elem); push [esp+0x14] (obj)
+        emit(b"\xFF\x74\x24\x14\xFF\x74\x24\x14\xFF\x74\x24\x14")
+        # call .call_orig
+        emit(b"\xE8")
+        call_orig_fixups.append(len(code))
+        emit(b"\x00\x00\x00\x00")
+        # add esp, 8; ret 0x0C
+        emit(b"\x83\xC4\x08\xC2\x0C\x00")
+
+    # .chk_os:
+    chk_os_off = len(code)
+    j_do_hook = None
+    if patch_nointegritychecks:
+        # cmp dword ptr [esp+8], 0x22000002; je .do_hook
+        emit(b"\x81\x7C\x24\x08" + struct.pack("<I", BCD_OSLOADER_SYSTEM_ROOT))
+        emit(b"\x74")
+        j_do_hook = len(code)
+        emit(b"\x00")
+        # cmp dword ptr [esp+8], 0x12000002; jne .call_orig
+        emit(b"\x81\x7C\x24\x08" + struct.pack("<I", BCD_LIB_APPLICATION_PATH))
+        emit(b"\x75")
+        jne_call_orig_fixups.append(len(code))
+        emit(b"\x00")
+    else:
+        emit(b"\x81\x7C\x24\x08" + struct.pack("<I", BCD_OSLOADER_SYSTEM_ROOT))
+        emit(b"\x75")
+        jne_call_orig_fixups.append(len(code))
+        emit(b"\x00")
+
+    # .do_hook:
+    do_hook_off = len(code)
+    # push ebx; push esi; push edi
+    emit(b"\x53\x56\x57")
+    # mov ebx, [esp+0x10] (obj); mov esi, [esp+0x14] (elem)
+    emit(b"\x8B\x5C\x24\x10\x8B\x74\x24\x14")
+    # push [esp+0x18] (flags); push esi (elem); push ebx (obj)  [ecx=buf, edx=size preserved]
+    emit(b"\xFF\x74\x24\x18\x56\x53")
+    # call .call_orig
+    emit(b"\xE8")
+    call_orig_fixups.append(len(code))
+    emit(b"\x00\x00\x00\x00")
+    # mov edi, eax; test edi, edi; js .done
+    emit(b"\x89\xC7\x85\xFF\x78")
+    j_done1 = len(code)
+    emit(b"\x00")
+
+    if patch_nointegritychecks:
+        # push 1; mov ecx, esp; push 1; pop edx; push 0; push 0x16000048; push ebx; call .call_orig; pop eax
+        emit(b"\x6A\x01\x89\xE1\x6A\x01\x5A\x6A\x00")
+        emit(b"\x68" + struct.pack("<I", BCD_LIB_DISABLE_INTEGRITY_CHECKS))
+        emit(b"\x53\xE8")
+        call_orig_fixups.append(len(code))
+        emit(b"\x00\x00\x00\x00")
+        emit(b"\x58")
+
+    j_done2 = None
+    if patch_nx_policy:
+        if patch_nointegritychecks:
+            # cmp esi, 0x22000002; jne .done
+            emit(b"\x81\xFE" + struct.pack("<I", BCD_OSLOADER_SYSTEM_ROOT))
+            emit(b"\x75")
+            j_done2 = len(code)
+            emit(b"\x00")
+        # push 0; push 2; mov ecx, esp; push 8; pop edx; push 0; push 0x25000020; push ebx; call .call_orig; add esp, 8
+        emit(b"\x6A\x00\x6A\x02\x89\xE1\x6A\x08\x5A\x6A\x00")
+        emit(b"\x68" + struct.pack("<I", BCD_OSLOADER_NX_POLICY))
+        emit(b"\x53\xE8")
+        call_orig_fixups.append(len(code))
+        emit(b"\x00\x00\x00\x00")
+        emit(b"\x83\xC4\x08")
+
+    # .done:
+    done_off = len(code)
+    # mov eax, edi; pop edi; pop esi; pop ebx; ret 0x0C
+    emit(b"\x89\xF8\x5F\x5E\x5B\xC2\x0C\x00")
+
+    # .call_orig:
+    call_orig_off = len(code)
+    # push ebp; mov ebp, esp; jmp orig_body_rva
+    emit(b"\x55\x89\xE5")
+    jmp_next_rva = cave_rva + len(code) + 5
+    emit(b"\xE9" + struct.pack("<i", orig_body_rva - jmp_next_rva))
+    emit(_CAVE_MAGIC)
+
+    if j_chk_os is not None:
+        code[j_chk_os] = (chk_os_off - (j_chk_os + 1)) & 0xFF
+    if j_do_hook is not None:
+        code[j_do_hook] = (do_hook_off - (j_do_hook + 1)) & 0xFF
+    for pos in jne_call_orig_fixups:
+        code[pos] = (call_orig_off - (pos + 1)) & 0xFF
+    code[j_done1] = (done_off - (j_done1 + 1)) & 0xFF
+    if j_done2 is not None:
+        code[j_done2] = (done_off - (j_done2 + 1)) & 0xFF
+    for pos in call_orig_fixups:
+        struct.pack_into("<i", code, pos, call_orig_off - (pos + 4))
+
+    return bytes(code)
+
+
 def _assemble_x86_stdcall_iat_cave(
     cave_rva: int,
     iat_rva: int,
@@ -543,30 +671,60 @@ def _patch_setupplatform_x86(
         "mode": None,
     }
 
-    # Mode 1 (Windows 10 1507 - 22H2): statically linked __fastcall BcdSetElementDataWithFlags
+    # Mode 1 (Windows 8.1 / Windows 10 1507 - 22H2): statically linked __fastcall BcdSetElementDataWithFlags
     # Locate via CAddSafeOSBootEntry's `mov edx, 0x25000020 ... call BcdSetElementDataWithFlags`
-    m_nx = re.search(rb"\x6A\x08.{0,16}?\xBA\x20\x00\x00\x25.{0,12}?\xE8(.{4})", data, re.DOTALL)
-    if m_nx:
-        call_end_rva = pe.get_rva_from_offset(m_nx.end())
-        fn_rva = (call_end_rva + struct.unpack("<i", m_nx.group(1))[0]) & 0xFFFFFFFF
+    # or (Windows 8.1 winsetup.dll) via `mov edx, 0x22000002 ... call BcdSetElementDataWithFlags`.
+    raw_bytes = bytes(data)
+    fastcall_fn_rva = None
+    for m_nx in re.finditer(rb"\x6A\x08.{0,16}?\xBA\x20\x00\x00\x25.{0,12}?\xE8(.{4})", raw_bytes, re.DOTALL):
+        try:
+            call_end_rva = pe.get_rva_from_offset(m_nx.end())
+            cand_rva = (call_end_rva + struct.unpack("<i", m_nx.group(1))[0]) & 0xFFFFFFFF
+            cand_off = pe.get_offset_from_rva(cand_rva)
+        except Exception:
+            continue
+        # Skip matches originating from our own injected cave (.call_orig starts with 55 89 E5 E9)
+        if bytes(data[cand_off : cand_off + 4]) == b"\x55\x89\xE5\xE9":
+            continue
+        fastcall_fn_rva = cand_rva
+        break
+    if fastcall_fn_rva is None:
+        for m_sr in re.finditer(rb"\xBA\x02\x00\x00\x22.{0,24}?\xE8(.{4})", raw_bytes, re.DOTALL):
+            try:
+                call_end_rva = pe.get_rva_from_offset(m_sr.end())
+                cand_rva = (call_end_rva + struct.unpack("<i", m_sr.group(1))[0]) & 0xFFFFFFFF
+                cand_off = pe.get_offset_from_rva(cand_rva)
+            except Exception:
+                continue
+            body_sig = bytes(data[cand_off : cand_off + 64])
+            if (
+                (body_sig[:5] == b"\x8B\xFF\x55\x8B\xEC" or body_sig[0] == 0xE9)
+                and (body_sig[5:8] == b"\x83\xE4\xF8" or body_sig[5:7] == b"\x83\xEC")
+                and b"\xB8\x0D\x00\x00\xC0" in body_sig
+            ):
+                fastcall_fn_rva = cand_rva
+                break
+
+    if fastcall_fn_rva is not None:
+        fn_rva = fastcall_fn_rva
         fn_off = pe.get_offset_from_rva(fn_rva)
         pro = bytes(data[fn_off : fn_off + 16])
 
         # Idempotency check: already patched with E9 rel32 pointing to a cave ending in _CAVE_MAGIC
-        if pro[0] == 0xE9 and pro[5:8] == b"\x83\xE4\xF8":
+        if pro[0] == 0xE9 and (pro[5:8] == b"\x83\xE4\xF8" or pro[5:7] == b"\x83\xEC") and _CAVE_MAGIC in data:
             report["bcd_hook_already_patched"] = True
             report["mode"] = "x86_fastcall"
             print(
-                f"[*] Notice: setupplatform.dll BcdSetElementDataWithFlags at RVA 0x{fn_rva:X} is already hooked."
+                f"[*] Notice: BcdSetElementDataWithFlags at RVA 0x{fn_rva:X} is already hooked."
             )
             return data, report
 
-        if pro[:8] == b"\x8B\xFF\x55\x8B\xEC\x83\xE4\xF8":
+        if pro[:5] == b"\x8B\xFF\x55\x8B\xEC" and (pro[5:8] == b"\x83\xE4\xF8" or pro[5:7] == b"\x83\xEC"):
             orig_body_rva = fn_rva + 5
             probe = _assemble_x86_fastcall_cave(0, orig_body_rva, patch_nointegritychecks, patch_nx_policy)
             cave_info = _find_or_append_exec_cave(pe, data, len(probe))
             if cave_info is None:
-                print("[-] Warning: Could not allocate executable code cave in 32-bit setupplatform.dll.")
+                print("[-] Warning: Could not allocate executable code cave in 32-bit BCD binary.")
                 return data, report
 
             sec, cave_off, cave_rva, sec_name = cave_info
@@ -585,7 +743,61 @@ def _patch_setupplatform_x86(
             report["bcd_hook_patched"] = True
             report["mode"] = "x86_fastcall"
             print(
-                f"[+] Hooked 32-bit setupplatform.dll BcdSetElementDataWithFlags at RVA 0x{fn_rva:X} "
+                f"[+] Hooked 32-bit BcdSetElementDataWithFlags (__fastcall) at RVA 0x{fn_rva:X} "
+                f"-> {sec_name} cave RVA 0x{cave_rva:X} ({len(cave_bytes)} bytes, "
+                f"nointegritychecks={patch_nointegritychecks}, nx_alwaysoff={patch_nx_policy})."
+            )
+            return data, report
+
+    # Mode 1B (Windows 8.0 x86 winsetup.dll, install.exe, upglayer.exe):
+    # Statically linked LTCG BcdSetElementDataWithFlags(ecx=buf, edx=size, [esp+4]=obj, [esp+8]=elem, [esp+12]=flags)
+    # Locate via `push 0x22000002 ... call BcdSetElementDataWithFlags`
+    for m_w80 in re.finditer(rb"\x68\x02\x00\x00\x22.{0,28}?\xE8(.{4})", raw_bytes, re.DOTALL):
+        try:
+            call_end_rva = pe.get_rva_from_offset(m_w80.end())
+            fn_rva = (call_end_rva + struct.unpack("<i", m_w80.group(1))[0]) & 0xFFFFFFFF
+            fn_off = pe.get_offset_from_rva(fn_rva)
+        except Exception:
+            continue
+        body_sig = bytes(data[fn_off : fn_off + 64])
+        if b"\x85\xC9\x75\x0E\x85\xFF\x74\x0A\xB8\x0D\x00\x00\xC0" not in body_sig:
+            continue
+        if not (body_sig[5:8] == b"\x83\xE4\xF8" or body_sig[5:7] == b"\x83\xEC"):
+            continue
+
+        if body_sig[0] == 0xE9 and _CAVE_MAGIC in data:
+            report["bcd_hook_already_patched"] = True
+            report["mode"] = "x86_win80_ltcg"
+            print(
+                f"[*] Notice: Win8.0 BcdSetElementDataWithFlags at RVA 0x{fn_rva:X} is already hooked."
+            )
+            return data, report
+
+        if body_sig[:5] == b"\x8B\xFF\x55\x8B\xEC":
+            orig_body_rva = fn_rva + 5
+            probe = _assemble_x86_win80_ltcg_cave(0, orig_body_rva, patch_nointegritychecks, patch_nx_policy)
+            cave_info = _find_or_append_exec_cave(pe, data, len(probe))
+            if cave_info is None:
+                print("[-] Warning: Could not allocate executable code cave in Win8.0 BCD binary.")
+                return data, report
+
+            sec, cave_off, cave_rva, sec_name = cave_info
+            cave_bytes = _assemble_x86_win80_ltcg_cave(
+                cave_rva, orig_body_rva, patch_nointegritychecks, patch_nx_policy
+            )
+            data[cave_off : cave_off + len(cave_bytes)] = cave_bytes
+            if sec is not None:
+                new_vsize = (cave_off - sec.PointerToRawData) + len(cave_bytes)
+                if new_vsize > sec.Misc_VirtualSize:
+                    _bump_section_vsize(sec, data, new_vsize)
+
+            jmp_rel = cave_rva - (fn_rva + 5)
+            data[fn_off : fn_off + 5] = b"\xE9" + struct.pack("<i", jmp_rel)
+
+            report["bcd_hook_patched"] = True
+            report["mode"] = "x86_win80_ltcg"
+            print(
+                f"[+] Hooked 32-bit Win8.0 BcdSetElementDataWithFlags (LTCG) at RVA 0x{fn_rva:X} "
                 f"-> {sec_name} cave RVA 0x{cave_rva:X} ({len(cave_bytes)} bytes, "
                 f"nointegritychecks={patch_nointegritychecks}, nx_alwaysoff={patch_nx_policy})."
             )
@@ -757,19 +969,22 @@ def patch_setupplatform_bcd_file(
     output_path: str = None,
     patch_nointegritychecks: bool = True,
     patch_nx_policy: bool = False,
+    optional: bool = False,
 ) -> bool:
     """
-    Patches `setupplatform.dll` to automatically inject `nointegritychecks` (and optionally
-    `nx AlwaysOff`) into BCD entries created during in-place Windows upgrades.
+    Patches Windows Setup BCD-writing binaries (`setupplatform.dll`, `setupplatform.exe`,
+    and Windows 8.0/8.1 `winsetup.dll`, `install.exe`, `upglayer.exe`) to automatically
+    inject `nointegritychecks` (and optionally `nx AlwaysOff`) into BCD entries created
+    during in-place Windows upgrades and installations.
     """
     if not output_path:
         output_path = input_path
 
     if not os.path.exists(input_path):
-        print(f"[-] Error: Input setupplatform.dll not found: {input_path}")
+        print(f"[-] Error: Input BCD binary not found: {input_path}")
         return False
 
-    print(f"[*] Reading setupplatform binary: {input_path}")
+    print(f"[*] Reading setup BCD binary: {input_path}")
     with open(input_path, "rb") as f:
         data = bytearray(f.read())
 
@@ -780,6 +995,9 @@ def patch_setupplatform_bcd_file(
     )
 
     if not (report["bcd_hook_patched"] or report["bcd_hook_already_patched"]):
+        if optional:
+            print(f"[*] Skipping optional setupplatform_bcd target: {input_path}")
+            return True
         print("[-] Error: Could not apply setupplatform_bcd patch to this binary.")
         return False
 

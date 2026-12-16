@@ -141,10 +141,68 @@
     <!-- Hooks setupplatform.dll BCD writes so SafeOS, NewOS, and Resume entries created during in-place upgrades automatically get nointegritychecks Yes and nx AlwaysOff -->
     <Blob id="setup_platform_bcd" action="patch" patcher="setupplatform_bcd" scope="both" enabled="true">
         <Target>sources/setupplatform.dll</Target>
-        <Description>Windows Setup Platform (Automatically sets nointegritychecks Yes and nx AlwaysOff on upgrade BCD entries)</Description>
+        <Description>Windows 8.1 / 10 Setup Platform (Automatically sets nointegritychecks Yes and nx AlwaysOff on upgrade BCD entries)</Description>
         <Options>
             <Option name="patch_nointegritychecks" value="true" />
             <Option name="patch_nx_policy" value="true" />
+        </Options>
+    </Blob>
+
+    <!-- Windows 8.0 / 8.1 x86 Setup Hardware Requirement Bypasses & Upgrade BCD Hooks (ISO sources\ and boot.wim Index 2 \sources\) -->
+    <!-- Bypasses NX (and skips NxDriver), SSE2, CompareExchange128, LahfSahf, PrefetchW, RAM, CPU speed/PAE, and Display blocks -->
+    <Blob id="win8_setup_wica" action="patch" patcher="win8_wica" scope="both" enabled="true">
+        <Target>sources/wica.dll</Target>
+        <Description>Windows 8.0 / 8.1 Setup Compatibility Advisor (Bypasses NX, SSE2, PAE/CPU, RAM, CX16, LAHF, PrefetchW, and Display checks)</Description>
+        <Options>
+            <Option name="bypass_display" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="win8_setup_winsetup_hw" action="patch" patcher="win8_winsetup" scope="both" enabled="true">
+        <Target>sources/winsetup.dll</Target>
+        <Description>Windows 8.0 / 8.1 Setup Engine (Bypasses minimum staging RAM check)</Description>
+        <Options>
+            <Option name="bypass_ram" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="win8_setup_platform_exe_bcd" action="patch" patcher="setupplatform_bcd" scope="both" enabled="true">
+        <Target>sources/setupplatform.exe</Target>
+        <Description>Windows 8.1 Setup Platform EXE (Automatically sets nointegritychecks Yes and nx AlwaysOff on upgrade BCD entries)</Description>
+        <Options>
+            <Option name="patch_nointegritychecks" value="true" />
+            <Option name="patch_nx_policy" value="true" />
+            <Option name="optional" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="win8_winsetup_bcd" action="patch" patcher="setupplatform_bcd" scope="both" enabled="true">
+        <Target>sources/winsetup.dll</Target>
+        <Description>Windows 8.0 / 8.1 Setup Engine BCD Hook (Automatically sets nointegritychecks Yes and nx AlwaysOff on upgrade/install BCD entries)</Description>
+        <Options>
+            <Option name="patch_nointegritychecks" value="true" />
+            <Option name="patch_nx_policy" value="true" />
+            <Option name="optional" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="win8_install_exe_bcd" action="patch" patcher="setupplatform_bcd" scope="both" enabled="true">
+        <Target>sources/install.exe</Target>
+        <Description>Windows 8.0 Upgrade Installer BCD Hook (Automatically sets nointegritychecks Yes and nx AlwaysOff on upgrade BCD entries)</Description>
+        <Options>
+            <Option name="patch_nointegritychecks" value="true" />
+            <Option name="patch_nx_policy" value="true" />
+            <Option name="optional" value="true" />
+        </Options>
+    </Blob>
+
+    <Blob id="win8_upglayer_exe_bcd" action="patch" patcher="setupplatform_bcd" scope="both" enabled="true">
+        <Target>sources/upglayer.exe</Target>
+        <Description>Windows 8.0 Upgrade Layer BCD Hook (Automatically sets nointegritychecks Yes and nx AlwaysOff on upgrade BCD entries)</Description>
+        <Options>
+            <Option name="patch_nointegritychecks" value="true" />
+            <Option name="patch_nx_policy" value="true" />
+            <Option name="optional" value="true" />
         </Options>
     </Blob>
 
