@@ -6,7 +6,10 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,14 +19,22 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install MinGW-w64 binutils and Python dependencies
+      - name: Configure MinGW-w64 toolchain and install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y binutils-mingw-w64-x86-64
+          if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
+            "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          }
+          gcc --version | Select-Object -First 1
+          as --version | Select-Object -First 1
+          objcopy --version | Select-Object -First 1
           python -m pip install --upgrade pip
           python -m pip install pefile
 
-      - name: Lint all .popf patch specifications (C99 subset & byte patterns)
+      - name: Build MIT Win7 PathCch shim and audit Python 3.11 imports
+        run: python -c "import sys; from pathlib import Path; import package; root = Path('.').resolve(); dll = package.build_win7_shim(root, root / 'win7_shim'); package.audit_win7_imports(sys.executable, dll)"
+
+      - name: Lint all .popf patch specs and .profile build profiles
         run: python scripts/popf_lint.py
 
       - name: Verify all .popf assembly payloads match patches/asm/*.s via GNU as + objcopy
@@ -32,5 +43,8 @@ jobs:
       - name: Verify auto-generated docs/PATCHES.md is up to date
         run: python scripts/gen_docs.py --check
 
-      - name: Run unit test suite
+      - name: Smoke-test Windows CLI entrypoint
+        run: python winpopbit.py --help | Out-Null
+
+      - name: Run full unit & Win7 shim differential test suite
         run: python -m unittest discover -s tests -v
