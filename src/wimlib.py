@@ -5,7 +5,7 @@ import platform
 import subprocess
 import urllib.request
 import zipfile
-from .utils import get_app_dir
+from .utils import get_app_dir, urlopen_verified
 
 WIMLIB_VERSION = "1.14.4"
 WIMLIB_EXE = "wimlib-imagex.exe"
@@ -60,7 +60,7 @@ def download_wimlib(target_dir: str) -> str:
 
     req = urllib.request.Request(url, headers={"User-Agent": "WinPOPBit"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp, open(temp_zip, "wb") as f:
+        with urlopen_verified(req, timeout=30) as resp, open(temp_zip, "wb") as f:
             f.write(resp.read())
         print("[+] Download complete. Extracting wimlib-imagex.exe...")
 

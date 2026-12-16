@@ -4,7 +4,7 @@ import shutil
 import platform
 import subprocess
 import urllib.request
-from .utils import get_app_dir
+from .utils import get_app_dir, urlopen_verified
 
 SEVENZIP_VERSION = "2606"  # 7-Zip 26.06
 SEVENZIP_EXE = "7z.exe"
@@ -46,7 +46,7 @@ def get_7z_version(bin_path: str) -> str:
 
 def _download(url: str, dest: str):
     req = urllib.request.Request(url, headers={"User-Agent": "WinPOPBit"})
-    with urllib.request.urlopen(req, timeout=30) as resp, open(dest, "wb") as f:
+    with urlopen_verified(req, timeout=30) as resp, open(dest, "wb") as f:
         f.write(resp.read())
 
 

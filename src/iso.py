@@ -12,6 +12,7 @@ from .utils import (
     take_ownership_and_grant,
     require_admin,
     force_remove_tree,
+    urlopen_verified,
 )
 from collections import defaultdict
 from .wim import WimMountSession
@@ -66,7 +67,7 @@ def download_adk_oscdimg(target_dir: str) -> str:
 
     req = urllib.request.Request(cab_url, headers={"User-Agent": "Burn"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp, open(temp_cab, "wb") as f:
+        with urlopen_verified(req, timeout=30) as resp, open(temp_cab, "wb") as f:
             f.write(resp.read())
         print("[+] Download complete. Extracting oscdimg.exe using expand.exe...")
 

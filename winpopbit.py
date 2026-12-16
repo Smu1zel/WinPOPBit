@@ -479,6 +479,9 @@ COMMON USAGE EXAMPLES:
         custom_args = interactive_menu(parser)
         if custom_args is None:
             sys.exit(0)
+        # Preserve the resolved subcommand/flags in sys.argv so UAC re-elevation
+        # jumps straight into the selected build instead of restarting the menu.
+        sys.argv = [sys.argv[0]] + list(custom_args)
 
     args = parser.parse_args(custom_args)
     app_dir = get_app_dir()
