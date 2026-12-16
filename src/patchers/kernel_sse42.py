@@ -3,6 +3,7 @@ import re
 import pefile
 from . import register_patcher
 from .pe import fix_pe_checksum
+from .early_bugcheck import patch_kernel_early_bugcheck_bytes
 
 
 def patch_kernel_bytes(
@@ -12,6 +13,7 @@ def patch_kernel_bytes(
     patch_nforce_hpet_blacklist: bool = True,
     pcat_clk_removal_workaround: bool = False,
     enable_debug: bool = False,
+    restore_early_bugcheck: bool = False,
 ) -> tuple:
     """
     Applies the core WinPOPBit Windows 11 kernel modifications to a raw ntoskrnl.exe bytearray:
@@ -55,6 +57,7 @@ def patch_kernel_bytes(
         "nforce_hpet_blacklist_patched": False,
         "pcat_clk_patched": False,
         "debug_loop_patched": False,
+        "early_bugcheck_patched": False,
     }
 
     # 1. CPUID Requirements Table Patch (Index 6: SSE4.2 Flags 0x0D -> 0x0C)
@@ -215,6 +218,14 @@ def patch_kernel_bytes(
         except Exception as e:
             print(f"[-] Warning: Failed to patch KeBugCheckEx debug loop: {e}")
 
+    # 6. Optional Windows 8.1 Early Boot BugCheck Screen restoration (Disabled by default)
+    if restore_early_bugcheck:
+        data, eb_report = patch_kernel_early_bugcheck_bytes(data)
+        report["early_bugcheck_patched"] = bool(
+            eb_report.get("kernel_heap_expanded")
+            or eb_report.get("static_console_kernel")
+        )
+
     return data, report
 
 
@@ -228,6 +239,7 @@ def patch_kernel_file(
     pcat_clk_removal_workaround: bool = False,
     debug_loop: bool = False,
     enable_debug: bool = False,
+    restore_early_bugcheck: bool = False,
     **kwargs,
 ) -> bool:
     """
@@ -253,6 +265,7 @@ def patch_kernel_file(
         patch_nforce_hpet_blacklist=patch_nforce_hpet_blacklist,
         pcat_clk_removal_workaround=pcat_clk_removal_workaround,
         enable_debug=is_debug,
+        restore_early_bugcheck=restore_early_bugcheck,
     )
 
     with open(output_path, "wb") as f:

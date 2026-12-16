@@ -7,6 +7,7 @@ from .utils import (
     force_remove_tree,
 )
 from .patchers import PATCHER_REGISTRY
+from .patchers.early_bugcheck import patch_winload_early_bugcheck_file
 from .database import BlobDatabase
 from .bcd import apply_bcd_commands
 from .wimlib import run_wimlib
@@ -90,15 +91,17 @@ class WimMountSession:
         )
 
     def apply_blobs(self, db: BlobDatabase, blobs_dir: str):
-        """Applies all enabled blobs to the staged WIM files using options from badblobs.xml."""
-        enabled = [b for b in db.blobs.values() if b.enabled]
+        """Applies all enabled WIM-scoped blobs to the staged WIM files using options from badblobs.xml."""
+        enabled = [
+            b for b in db.blobs.values() if b.enabled and b.scope in ("wim", "both")
+        ]
         if enabled:
             self.stage(*[b.target for b in enabled])
 
         patched_inodes = set()
 
         for b_id, blob in db.blobs.items():
-            if not blob.enabled:
+            if not blob.enabled or blob.scope not in ("wim", "both"):
                 continue
 
             target_full_path = os.path.join(self.mount_dir, _wim_rel(blob.target))
@@ -153,6 +156,43 @@ class WimMountSession:
                     print(
                         f"  [-] Target '{blob.target}' does not exist in this image index. Skipping."
                     )
+
+        # If ntoskrnl (or any enabled blob) enabled 'restore_early_bugcheck', also apply the
+        # paired winload framebuffer pre-mapping and scratch-buffer expansion patch to all
+        # present winload.exe / winload.efi binaries in this WIM image.
+        if any(b.options.get("restore_early_bugcheck") is True for b in enabled):
+            winload_targets = (
+                "Windows/System32/boot/winload.exe",
+                "Windows/System32/winload.exe",
+                "Windows/System32/boot/winload.efi",
+                "Windows/System32/winload.efi",
+            )
+            self.stage(*winload_targets)
+            for wl_target in winload_targets:
+                wl_full_path = os.path.join(self.mount_dir, _wim_rel(wl_target))
+                if not os.path.exists(wl_full_path):
+                    continue
+                st = os.stat(wl_full_path)
+                inode_key = (
+                    (st.st_dev, st.st_ino, "early_bugcheck_winload")
+                    if st.st_ino
+                    else None
+                )
+                if inode_key and inode_key in patched_inodes:
+                    print(
+                        f"  [*] Target '{wl_target}' is hardlinked to an already-patched file for 'early_bugcheck_winload'. Skipping duplicate patch."
+                    )
+                    continue
+                print(
+                    f"  [+] Applying paired early bugcheck winload patch to {wl_target}..."
+                )
+                take_ownership_and_grant(wl_full_path)
+                if not patch_winload_early_bugcheck_file(wl_full_path, wl_full_path):
+                    raise RuntimeError(
+                        f"Early bugcheck winload patch failed on '{wl_target}'."
+                    )
+                if inode_key:
+                    patched_inodes.add(inode_key)
 
     def modify_offline_bcdtemplate(self, bcd_commands: list = None):
         bcdtemplate = os.path.join(self.mount_dir, "Windows", "System32", "config", "BCD-Template")
