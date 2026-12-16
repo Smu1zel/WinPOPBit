@@ -100,7 +100,9 @@ def apply_bcd_commands(store: str, bcd_commands: list = None, template: bool = F
             and tokens[0].lower() in _ENTRY_OPS
             and tokens[1].lower() == "{default}"
         ):
-            print(f"   [-] bcdedit: {' '.join(tokens)} (skipped: no {{default}} in BCD-Template)")
+            print(
+                f"   [-] bcdedit: {' '.join(tokens)} (skipped: no {{default}} in BCD-Template)"
+            )
             continue
         tokens = _win7_compat_tokens(tokens)
         print(f"   [+] bcdedit: {' '.join(tokens)}")

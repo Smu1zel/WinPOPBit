@@ -18,7 +18,7 @@ class TestPopfEngine(unittest.TestCase):
         with PEImage(raw, fast_load=True) as img:
             r1 = apply_popf_to_image(img, spec, verbose=False)
             self.assertEqual(r1.patched_count, 1)
-            self.assertEqual(bytes(raw[0x200:0x203]), b"\x31\xC0\xC3")
+            self.assertEqual(bytes(raw[0x200:0x203]), b"\x31\xc0\xc3")
 
             r2 = apply_popf_to_image(img, spec, verbose=False)
             self.assertEqual(r2.patched_count, 0)
@@ -64,13 +64,15 @@ write.x = "00"
             )
             spec = load_popf(p)
             raw = _make_minimal_x64_pe(text_vsize=0x100, text_raw_size=0x200)
-            raw[0x210:0x214] = b"\xAA\xBB\xCC\xDD"
-            raw[0x220:0x224] = b"\xAA\xBB\xCC\xDD"
+            raw[0x210:0x214] = b"\xaa\xbb\xcc\xdd"
+            raw[0x220:0x224] = b"\xaa\xbb\xcc\xdd"
 
             with PEImage(raw, fast_load=True) as img:
                 res = apply_popf_to_image(img, spec, verbose=False)
                 self.assertTrue(res.failed)
-                self.assertEqual(res.rule_results[0].status, PatchStatus.FAILED_AMBIGUOUS)
+                self.assertEqual(
+                    res.rule_results[0].status, PatchStatus.FAILED_AMBIGUOUS
+                )
                 # Must not have modified either occurrence
                 self.assertEqual(raw[0x212], 0xCC)
                 self.assertEqual(raw[0x222], 0xCC)
@@ -148,11 +150,11 @@ write.x = "00"
             raw = _make_minimal_x64_pe(text_vsize=0x180, text_raw_size=0x200)
             # At 0x210: 3D 18 30 60 C0 0F 84 <rel32 -> 0x240>
             # disp ends at 0x21B -> rel = 0x240 - 0x21B = 0x25
-            raw[0x210:0x21B] = b"\x3D\x18\x30\x60\xC0\x0F\x84" + struct.pack("<i", 0x25)
-            raw[0x240:0x246] = b"\x81\xC9\x00\x00\x00\x80"
+            raw[0x210:0x21B] = b"\x3d\x18\x30\x60\xc0\x0f\x84" + struct.pack("<i", 0x25)
+            raw[0x240:0x246] = b"\x81\xc9\x00\x00\x00\x80"
             # require_after: match AA BB CC, skip AA BB EE
-            raw[0x260:0x263] = b"\xAA\xBB\xCC"
-            raw[0x270:0x273] = b"\xAA\xBB\xEE"
+            raw[0x260:0x263] = b"\xaa\xbb\xcc"
+            raw[0x270:0x273] = b"\xaa\xbb\xee"
 
             with PEImage(raw, fast_load=True) as img:
                 r1 = apply_popf_to_image(img, spec, verbose=False)

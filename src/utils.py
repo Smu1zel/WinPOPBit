@@ -134,9 +134,7 @@ def require_admin(argv: list = None):
         is_compiled = getattr(sys, "frozen", False) or "__compiled__" in globals()
         args_tail = list(argv) if argv is not None else list(sys.argv[1:])
         elev_argv = (
-            args_tail
-            if is_compiled
-            else [os.path.abspath(sys.argv[0])] + args_tail
+            args_tail if is_compiled else [os.path.abspath(sys.argv[0])] + args_tail
         )
         params = subprocess.list2cmdline(elev_argv)
         ret = ctypes.windll.shell32.ShellExecuteW(

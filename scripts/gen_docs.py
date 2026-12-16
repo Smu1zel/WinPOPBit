@@ -83,14 +83,20 @@ def render_catalog(root: Path) -> str:
             out.append("")
 
             for rule in spec.rules:
-                opt_badge = f" (`option: {rule.option}`, default `{str(rule.enabled).lower()}`)" if rule.option else ""
+                opt_badge = (
+                    f" (`option: {rule.option}`, default `{str(rule.enabled).lower()}`)"
+                    if rule.option
+                    else ""
+                )
                 out.append(f"##### `{rule.name}` — {rule.title}{opt_badge}")
                 out.append("")
                 if rule.applies:
                     out.append(f"- **Applies:** {rule.applies}")
                 if rule.source:
                     links = []
-                    for src_item in [s.strip() for s in rule.source.split(",") if s.strip()]:
+                    for src_item in [
+                        s.strip() for s in rule.source.split(",") if s.strip()
+                    ]:
                         links.append(f"[`{src_item}`](../{src_item})")
                     out.append(f"- **Assembly source:** {', '.join(links)}")
                 if rule.caveats:
@@ -104,8 +110,14 @@ def render_catalog(root: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate or verify docs/PATCHES.md from .popf & .profile files.")
-    parser.add_argument("--check", action="store_true", help="Fail non-zero if docs/PATCHES.md is out of sync")
+    parser = argparse.ArgumentParser(
+        description="Generate or verify docs/PATCHES.md from .popf & .profile files."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Fail non-zero if docs/PATCHES.md is out of sync",
+    )
     parser.add_argument("-o", "--output", default=str(ROOT / "docs" / "PATCHES.md"))
     args = parser.parse_args(argv)
 
@@ -114,7 +126,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         if not out_path.is_file() or out_path.read_text(encoding="utf-8") != rendered:
-            print("[-] docs/PATCHES.md is out of sync. Run `python scripts/gen_docs.py`.")
+            print(
+                "[-] docs/PATCHES.md is out of sync. Run `python scripts/gen_docs.py`."
+            )
             return 1
         print("[+] gen_docs verified: docs/PATCHES.md is up to date.")
         return 0

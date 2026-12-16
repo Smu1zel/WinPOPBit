@@ -19,14 +19,14 @@ class TestBytePattern(unittest.TestCase):
             81 @op[ C8/F8 ] 00 00 00 [80..80]
             """
         )
-        buf = b"\x00\x81\xCA\x00\x00\x00\x80\xFF"
+        buf = b"\x00\x81\xca\x00\x00\x00\x80\xff"
         m = pat.search(buf)
         self.assertIsNotNone(m)
         self.assertEqual((m.start, m.end), (1, 7))
         self.assertEqual(m.marks["op"], (2, 3))
 
         # C7 does not match C8/F8
-        self.assertIsNone(pat.search(b"\x81\xC7\x00\x00\x00\x80"))
+        self.assertIsNone(pat.search(b"\x81\xc7\x00\x00\x00\x80"))
 
     def test_gaps_alternation_and_optional_branch(self):
         pat = BytePattern.compile(
@@ -36,19 +36,19 @@ class TestBytePattern(unittest.TestCase):
             @jcc[ ( 0F 84 ??*4 | 74 ?? ) ]
             """
         )
-        m1 = pat.search(b"\x6A\x01\xAA\xBB\x74\x05\x90")
+        m1 = pat.search(b"\x6a\x01\xaa\xbb\x74\x05\x90")
         self.assertIsNotNone(m1)
         self.assertEqual(m1.marks["jcc"], (4, 6))
 
-        m2 = pat.search(b"\x6A\x01\x0F\x84\x11\x22\x33\x44")
+        m2 = pat.search(b"\x6a\x01\x0f\x84\x11\x22\x33\x44")
         self.assertIsNotNone(m2)
         self.assertEqual(m2.marks["jcc"], (2, 8))
 
         # Auto-derive patched NOP pattern for both branch lengths (6 and 2)
         derived = pat.derive_patched(nops={"jcc"})
         self.assertIsNotNone(derived)
-        self.assertIsNotNone(derived.search(b"\x6A\x01\xAA\xBB\x90\x90"))
-        self.assertIsNotNone(derived.search(b"\x6A\x01\x90\x90\x90\x90\x90\x90"))
+        self.assertIsNotNone(derived.search(b"\x6a\x01\xaa\xbb\x90\x90"))
+        self.assertIsNotNone(derived.search(b"\x6a\x01\x90\x90\x90\x90\x90\x90"))
 
     def test_ascii_utf16_and_iat_macros(self):
         pat = BytePattern.compile(
@@ -60,7 +60,7 @@ class TestBytePattern(unittest.TestCase):
             """,
             resolver=_DummyResolver(),
         )
-        buf = b"\x6A\x0C\xFF\x15" + struct.pack("<I", 0x10012340) + b"\x85\xC0\x74\x08"
+        buf = b"\x6a\x0c\xff\x15" + struct.pack("<I", 0x10012340) + b"\x85\xc0\x74\x08"
         m = pat.search(buf)
         self.assertIsNotNone(m)
         self.assertEqual(m.marks["jcc"], (10, 12))
@@ -79,7 +79,7 @@ class TestBytePattern(unittest.TestCase):
             $ASCII("OK")
             """
         )
-        self.assertEqual(data, b"\x31\xC0\xC3\x90\x90\x90OK")
+        self.assertEqual(data, b"\x31\xc0\xc3\x90\x90\x90OK")
 
     def test_invalid_syntax_raises(self):
         with self.assertRaises(PatternSyntaxError):

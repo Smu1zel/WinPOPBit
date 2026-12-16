@@ -13,10 +13,16 @@ from src.core.pe_image import (
     fix_pe_checksum,
 )
 
-SHIM_DLL = Path(__file__).resolve().parent.parent / "win7_shim" / "api-ms-win-core-path-l1-1-0.dll"
+SHIM_DLL = (
+    Path(__file__).resolve().parent.parent
+    / "win7_shim"
+    / "api-ms-win-core-path-l1-1-0.dll"
+)
 
 
-def _make_minimal_x64_pe(text_vsize: int = 0x40, text_raw_size: int = 0x200) -> bytearray:
+def _make_minimal_x64_pe(
+    text_vsize: int = 0x40, text_raw_size: int = 0x200
+) -> bytearray:
     """Constructs a minimal valid PE32+ (AMD64) image in memory for unit testing."""
     buf = bytearray(0x200 + text_raw_size)
     # DOS header
@@ -27,7 +33,9 @@ def _make_minimal_x64_pe(text_vsize: int = 0x40, text_raw_size: int = 0x200) -> 
     # PE signature + COFF FileHeader (20 bytes)
     buf[pe_off : pe_off + 4] = b"PE\x00\x00"
     opt_size = 0xF0  # Standard PE32+ OptionalHeader with 16 data directories
-    struct.pack_into("<HHIIIHH", buf, pe_off + 4, MACHINE_AMD64, 1, 0, 0, 0, opt_size, 0x0022)
+    struct.pack_into(
+        "<HHIIIHH", buf, pe_off + 4, MACHINE_AMD64, 1, 0, 0, 0, opt_size, 0x0022
+    )
 
     # PE32+ OptionalHeader
     opt_off = pe_off + 24
@@ -110,7 +118,7 @@ class TestPEImage(unittest.TestCase):
             self.assertEqual(name, ".wpop")
             self.assertEqual(off, 0x400)
             self.assertEqual(rva, 0x2000)
-            img.write_cave(sec, off, b"\xCC" * 0x40)
+            img.write_cave(sec, off, b"\xcc" * 0x40)
 
         with PEImage(raw, fast_load=True) as img2:
             self.assertEqual(len(img2.sections), 2)
@@ -125,7 +133,9 @@ class TestPEImage(unittest.TestCase):
             self.assertIn("PathCchCombineEx", img.exports())
             self.assertIn("PathCchSkipRoot", img.exports())
             self.assertIsNotNone(img.get_export_offset("PathCchFindExtension"))
-            self.assertIsNotNone(img.find_import_iat_va("HeapAlloc", dll_substr="kernel32"))
+            self.assertIsNotNone(
+                img.find_import_iat_va("HeapAlloc", dll_substr="kernel32")
+            )
 
     def test_fix_pe_checksum(self):
         raw = _make_minimal_x64_pe()

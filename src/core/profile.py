@@ -109,7 +109,9 @@ class Profile:
                     f"Replace '{entry.id}' has invalid scope '{entry.scope}' (expected wim, iso, or both)."
                 )
             if not entry.file:
-                errors.append(f"Replace '{entry.id}' is missing required 'file' attribute.")
+                errors.append(
+                    f"Replace '{entry.id}' is missing required 'file' attribute."
+                )
             else:
                 src = blobs_root / entry.file
                 if not src.is_file():
@@ -149,7 +151,9 @@ def _norm_targets(raw: Any, ctx: str) -> tuple[str, ...]:
         return (raw.strip().replace("\\", "/"),)
     if isinstance(raw, list) and all(isinstance(x, str) and x.strip() for x in raw):
         return tuple(x.strip().replace("\\", "/") for x in raw)
-    raise ProfileValidationError(f"{ctx}: 'target'/'targets' must be a string or list of strings")
+    raise ProfileValidationError(
+        f"{ctx}: 'target'/'targets' must be a string or list of strings"
+    )
 
 
 def _load_profile_recursive(path: Path, stack: list[Path]) -> Profile:
@@ -186,7 +190,9 @@ def _load_profile_recursive(path: Path, stack: list[Path]) -> Profile:
     elif isinstance(extends_raw, list) and all(isinstance(x, str) for x in extends_raw):
         parents = list(extends_raw)
     elif extends_raw is not None:
-        raise ProfileValidationError(f"{resolved.name}: 'extends' must be a string or list of strings")
+        raise ProfileValidationError(
+            f"{resolved.name}: 'extends' must be a string or list of strings"
+        )
 
     for parent_rel in parents:
         parent_path = (resolved.parent / parent_rel).resolve()
@@ -236,7 +242,9 @@ def _load_profile_recursive(path: Path, stack: list[Path]) -> Profile:
         if existing is not None:
             patch = str(item.get("patch", existing.patch)).strip()
             t_raw = item.get("targets", item.get("target"))
-            targets = _norm_targets(t_raw, ctx) if t_raw is not None else existing.targets
+            targets = (
+                _norm_targets(t_raw, ctx) if t_raw is not None else existing.targets
+            )
             scope = str(item.get("scope", existing.scope)).lower()
             enabled = bool(item.get("enabled", existing.enabled))
             opts = dict(existing.options)
@@ -273,7 +281,9 @@ def _load_profile_recursive(path: Path, stack: list[Path]) -> Profile:
         if existing is not None:
             fname = str(item.get("file", existing.file)).strip()
             t_raw = item.get("targets", item.get("target"))
-            targets = _norm_targets(t_raw, ctx) if t_raw is not None else existing.targets
+            targets = (
+                _norm_targets(t_raw, ctx) if t_raw is not None else existing.targets
+            )
             scope = str(item.get("scope", existing.scope)).lower()
             enabled = bool(item.get("enabled", existing.enabled))
             desc = str(item.get("description", existing.description)).strip()
@@ -308,7 +318,9 @@ def _load_profile_recursive(path: Path, stack: list[Path]) -> Profile:
             set_dword = dict(existing.set_dword)
             set_dword.update({k: int(v) for k, v in item.get("set_dword", {}).items()})
             set_string = dict(existing.set_string)
-            set_string.update({k: str(v) for k, v in item.get("set_string", {}).items()})
+            set_string.update(
+                {k: str(v) for k, v in item.get("set_string", {}).items()}
+            )
             delete = tuple(item.get("delete", existing.delete))
             enabled = bool(item.get("enabled", existing.enabled))
             desc = str(item.get("description", existing.description)).strip()
@@ -367,7 +379,9 @@ def load_profile(path: str | Path) -> Profile:
     return _load_profile_recursive(Path(path), [])
 
 
-def discover_profiles(profiles_dir: str | Path, *, include_abstract: bool = False) -> list[Profile]:
+def discover_profiles(
+    profiles_dir: str | Path, *, include_abstract: bool = False
+) -> list[Profile]:
     """Discovers all `.profile` files in `profiles_dir`, sorted by `(order, id)`."""
     root = Path(profiles_dir)
     if not root.is_dir():

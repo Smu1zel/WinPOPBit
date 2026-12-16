@@ -22,7 +22,10 @@ def register_patcher(name: str):
 
 
 def _find_patches_dir() -> Path:
-    for cand in (Path(get_app_dir()) / "patches", Path(__file__).resolve().parents[2] / "patches"):
+    for cand in (
+        Path(get_app_dir()) / "patches",
+        Path(__file__).resolve().parents[2] / "patches",
+    ):
         if cand.is_dir():
             return cand
     return Path(__file__).resolve().parents[2] / "patches"

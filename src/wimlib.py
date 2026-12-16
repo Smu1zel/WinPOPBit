@@ -21,7 +21,9 @@ def _wimlib_url() -> str:
         arch = "i686"
     else:
         arch = "x86_64"
-    return f"https://wimlib.net/downloads/wimlib-{WIMLIB_VERSION}-windows-{arch}-bin.zip"
+    return (
+        f"https://wimlib.net/downloads/wimlib-{WIMLIB_VERSION}-windows-{arch}-bin.zip"
+    )
 
 
 def get_wimlib_version(bin_path: str) -> str:

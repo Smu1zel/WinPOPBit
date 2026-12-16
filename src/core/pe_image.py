@@ -386,8 +386,8 @@ class PEImage:
         found_start = False
         while start > floor:
             if (
-                raw[start - 2 : start] in (b"\xCC\xCC", b"\x90\x90")
-                and raw[start : start + 2] == b"\x8B\xFF"
+                raw[start - 2 : start] in (b"\xcc\xcc", b"\x90\x90")
+                and raw[start : start + 2] == b"\x8b\xff"
             ):
                 found_start = True
                 break
@@ -398,7 +398,7 @@ class PEImage:
         end = max(inside_off + 8, start + 0x20)
         ceil = min(len(raw) - 2, start + max_fwd)
         while end < ceil:
-            if raw[end : end + 2] == b"\xCC\xCC" and raw[end - 1] in (0xC3, 0x00, 0xCC):
+            if raw[end : end + 2] == b"\xcc\xcc" and raw[end - 1] in (0xC3, 0x00, 0xCC):
                 break
             end += 1
         return start, end
@@ -417,10 +417,13 @@ class PEImage:
             limit = len(buf) - 5
             pos = 0
             while pos <= limit:
-                i = buf.find(b"\xE8", pos, limit + 1)
+                i = buf.find(b"\xe8", pos, limit + 1)
                 if i < 0:
                     break
-                if sec_rva + i + 5 + struct.unpack_from("<i", buf, i + 1)[0] == target_rva:
+                if (
+                    sec_rva + i + 5 + struct.unpack_from("<i", buf, i + 1)[0]
+                    == target_rva
+                ):
                     sites.append((sec_rva + i, sec_off + i))
                 pos = i + 1
         return sites
@@ -496,7 +499,9 @@ class PEImage:
         candidates = []
         for sec in self.pe.sections:
             chars = sec.Characteristics
-            if not (chars & IMAGE_SCN_MEM_EXECUTE) or (chars & IMAGE_SCN_MEM_DISCARDABLE):
+            if not (chars & IMAGE_SCN_MEM_EXECUTE) or (
+                chars & IMAGE_SCN_MEM_DISCARDABLE
+            ):
                 continue
             name = sec.Name.decode("latin1", errors="ignore").rstrip("\x00")
             candidates.append((section_priority(name), name, sec))
@@ -559,7 +564,10 @@ class PEImage:
             sec_dir = self.pe.OPTIONAL_HEADER.DATA_DIRECTORY[4]
             if sec_dir.VirtualAddress and sec_dir.Size:
                 struct.pack_into("<II", self.data, sec_dir.get_file_offset(), 0, 0)
-                if sec_dir.VirtualAddress >= raw_data_end and len(self.data) > raw_data_end:
+                if (
+                    sec_dir.VirtualAddress >= raw_data_end
+                    and len(self.data) > raw_data_end
+                ):
                     del self.data[raw_data_end:]
 
         new_raw_ptr = align_up(len(self.data), file_align)
@@ -580,7 +588,9 @@ class PEImage:
         self.data.extend(b"\x00" * new_raw_size)
 
         sec_name_8 = section_name[:8].ljust(8, b"\x00")
-        characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ
+        characteristics = (
+            IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ
+        )
         hdr = struct.pack(
             "<8sIIIIIIHHI",
             sec_name_8,
@@ -662,7 +672,9 @@ def run_pe_patcher(
             print(f"[-] Error: No target sites patched in {label} ({input_path}).")
             return False
         if skip_write_if_already_patched and patched == 0:
-            print(f"[*] {label} is already patched ({already} site(s)); no changes needed.")
+            print(
+                f"[*] {label} is already patched ({already} site(s)); no changes needed."
+            )
             if os.path.abspath(input_path) != os.path.abspath(output_path):
                 with open(output_path, "wb") as f:
                     f.write(modified_data)

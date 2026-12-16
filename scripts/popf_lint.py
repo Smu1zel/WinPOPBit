@@ -48,7 +48,9 @@ def lint_spec(spec: PopfSpec) -> list[str]:
         if rule.include_popf:
             inc = (spec.path.parent / rule.include_popf).resolve()
             if not inc.is_file():
-                errors.append(f"{ctx}: include_popf target not found: {rule.include_popf!r}")
+                errors.append(
+                    f"{ctx}: include_popf target not found: {rule.include_popf!r}"
+                )
 
         for field_name, pat_text in (
             ("find", rule.find),
@@ -198,7 +200,9 @@ def main(argv: list[str] | None = None) -> int:
                     )
 
     if all_errors:
-        print(f"[-] popf_lint FAILED ({len(all_errors)} error(s) across {len(files)} file(s)):")
+        print(
+            f"[-] popf_lint FAILED ({len(all_errors)} error(s) across {len(files)} file(s)):"
+        )
         for err in all_errors:
             print(f"    - {err}")
         return 1

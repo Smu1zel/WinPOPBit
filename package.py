@@ -86,7 +86,9 @@ def find_mingw_gcc() -> str:
             return hit
 
     local_app_data = os.environ.get("LOCALAPPDATA", "")
-    nuitka_gcc_root = Path(local_app_data) / "Nuitka" / "Nuitka" / "Cache" / "downloads" / "gcc"
+    nuitka_gcc_root = (
+        Path(local_app_data) / "Nuitka" / "Nuitka" / "Cache" / "downloads" / "gcc"
+    )
     if nuitka_gcc_root.is_dir():
         for gcc in sorted(nuitka_gcc_root.rglob("gcc.exe"), reverse=True):
             if gcc.is_file():
@@ -145,7 +147,9 @@ def build_win7_shim(root_dir: Path, build_dir: Path, gcc_exe: str = None) -> Pat
         print(f"[-] Error: Failed to compile Win7 shim DLL (exit {res.returncode}).")
         sys.exit(1)
 
-    print(f"[+] Built Win7 shim: {out_dll} ({out_dll.stat().st_size:,} bytes)", flush=True)
+    print(
+        f"[+] Built Win7 shim: {out_dll} ({out_dll.stat().st_size:,} bytes)", flush=True
+    )
     return out_dll
 
 

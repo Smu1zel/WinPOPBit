@@ -83,7 +83,9 @@ def find_binutils(bin_dir: str | None = None) -> tuple[str, str]:
             return as_path, oc_path
 
     local_app_data = os.environ.get("LOCALAPPDATA", "")
-    nuitka_gcc_root = Path(local_app_data) / "Nuitka" / "Nuitka" / "Cache" / "downloads" / "gcc"
+    nuitka_gcc_root = (
+        Path(local_app_data) / "Nuitka" / "Nuitka" / "Cache" / "downloads" / "gcc"
+    )
     if nuitka_gcc_root.is_dir():
         for as_exe in sorted(nuitka_gcc_root.rglob("as.exe"), reverse=True):
             candidates.append(as_exe.parent)
@@ -145,12 +147,21 @@ def assemble_s_file(
             )
 
         res2 = subprocess.run(
-            [objcopy_exe, "-O", "binary", "--only-section=.text", str(obj_path), str(bin_path)],
+            [
+                objcopy_exe,
+                "-O",
+                "binary",
+                "--only-section=.text",
+                str(obj_path),
+                str(bin_path),
+            ],
             capture_output=True,
             text=True,
         )
         if res2.returncode != 0:
-            raise RuntimeError(f"objcopy failed on {s_path.name}:\n{res2.stderr or res2.stdout}")
+            raise RuntimeError(
+                f"objcopy failed on {s_path.name}:\n{res2.stderr or res2.stdout}"
+            )
 
         coff = obj_path.read_bytes()
         text_bin = bin_path.read_bytes()
@@ -211,7 +222,9 @@ def assemble_s_file(
                 raise RuntimeError(
                     f"{s_path.name}: unexpected COFF reloc type {rtype} on {sym_name}"
                 )
-            fixups.append(AsmFixup(offset=vaddr, kind=kind, target=target, addend=addend))
+            fixups.append(
+                AsmFixup(offset=vaddr, kind=kind, target=target, addend=addend)
+            )
         elif sym_name.startswith("__popf_delta_"):
             rest = sym_name[len("__popf_delta_") :]
             if "_" not in rest:
@@ -343,7 +356,9 @@ def process_popf_file(
             existing_block.append(lines[i])
             i += 1
         if i >= len(lines):
-            errors.append(f"{popf_path}: missing '# END GENERATED' for directive '{spec_str}'")
+            errors.append(
+                f"{popf_path}: missing '# END GENERATED' for directive '{spec_str}'"
+            )
             continue
 
         cfg = _parse_directive(spec_str)
@@ -417,9 +432,19 @@ def main(argv: list[str] | None = None) -> int:
         description="Assemble patches/asm/*.s with GNU as+objcopy and update or verify .popf payloads."
     )
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--update", action="store_true", help="Regenerate generated blocks in .popf files")
-    mode.add_argument("--check", action="store_true", help="Verify .popf payloads match .s sources byte-for-byte")
-    parser.add_argument("--bin-dir", default=None, help="Directory containing GNU as and objcopy")
+    mode.add_argument(
+        "--update",
+        action="store_true",
+        help="Regenerate generated blocks in .popf files",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify .popf payloads match .s sources byte-for-byte",
+    )
+    parser.add_argument(
+        "--bin-dir", default=None, help="Directory containing GNU as and objcopy"
+    )
     parser.add_argument("patches_dir", nargs="?", default=str(ROOT / "patches"))
     args = parser.parse_args(argv)
 
@@ -436,13 +461,17 @@ def main(argv: list[str] | None = None) -> int:
         all_errors.extend(errs)
 
     if all_errors:
-        print(f"[-] popf_asm FAILED ({len(all_errors)} error(s) across {total_blocks} block(s)):")
+        print(
+            f"[-] popf_asm FAILED ({len(all_errors)} error(s) across {total_blocks} block(s)):"
+        )
         for e in all_errors:
             print(f"    - {e}")
         return 1
 
     verb = "updated" if args.update else "verified"
-    print(f"[+] popf_asm {verb}: {total_blocks} assembly block(s) match GNU as + objcopy byte-for-byte.")
+    print(
+        f"[+] popf_asm {verb}: {total_blocks} assembly block(s) match GNU as + objcopy byte-for-byte."
+    )
     return 0
 
 

@@ -28,7 +28,9 @@ class TestProfilesAndDocs(unittest.TestCase):
         w10 = load_profile(ROOT / "profiles" / "win10_nx.profile")
 
         # win11_sse42 inherits _base_win11 and adds 3 DLL replacements
-        self.assertEqual([r.id for r in w11.replaces], ["wincodecs", "msxml6", "msxml6_wow64"])
+        self.assertEqual(
+            [r.id for r in w11.replaces], ["wincodecs", "msxml6", "msxml6_wow64"]
+        )
         self.assertEqual(len(via.replaces), 0)
         self.assertEqual([a.id for a in w11.applies], [a.id for a in via.applies])
         self.assertTrue(any(r.id == "disable_refs" for r in w11.registry))
@@ -80,15 +82,21 @@ extra_commands = ["/set {default} debug on"]
             child = load_profile(d / "child.profile")
             self.assertEqual(len(child.applies), 1)
             self.assertEqual(child.applies[0].patch, "ntoskrnl.sse42")
-            self.assertEqual(child.applies[0].options, {"patch_cpuid": True, "debug_loop": True})
+            self.assertEqual(
+                child.applies[0].options, {"patch_cpuid": True, "debug_loop": True}
+            )
             self.assertEqual(
                 child.bcd_commands,
                 ["/set {default} bootmenupolicy legacy", "/set {default} debug on"],
             )
 
             # Circular extends must fail
-            (d / "a.profile").write_text('profile_version = 1\nextends = "b.profile"\n', encoding="utf-8")
-            (d / "b.profile").write_text('profile_version = 1\nextends = "a.profile"\n', encoding="utf-8")
+            (d / "a.profile").write_text(
+                'profile_version = 1\nextends = "b.profile"\n', encoding="utf-8"
+            )
+            (d / "b.profile").write_text(
+                'profile_version = 1\nextends = "a.profile"\n', encoding="utf-8"
+            )
             with self.assertRaises(ProfileValidationError):
                 load_profile(d / "a.profile")
 

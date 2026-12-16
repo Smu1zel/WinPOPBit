@@ -403,9 +403,7 @@ def parse_byte_block(text: str, *, resolver: Any | None = None) -> bytes:
         elif kind == "MACRO":
             out.extend(_resolve_macro(val, resolver))
         else:
-            raise PatternSyntaxError(
-                f"Unexpected token {val!r} in concrete byte block"
-            )
+            raise PatternSyntaxError(f"Unexpected token {val!r} in concrete byte block")
     return bytes(out)
 
 
@@ -670,16 +668,24 @@ class BytePattern:
         if isinstance(node, LiteralNode):
             end = pos + len(node.data)
             if end <= limit and buf[pos:end] == node.data:
-                yield from self._iter_seq_matches(buf, limit, nodes, idx + 1, end, marks)
+                yield from self._iter_seq_matches(
+                    buf, limit, nodes, idx + 1, end, marks
+                )
         elif isinstance(node, AnyByteNode):
             if pos < limit:
-                yield from self._iter_seq_matches(buf, limit, nodes, idx + 1, pos + 1, marks)
+                yield from self._iter_seq_matches(
+                    buf, limit, nodes, idx + 1, pos + 1, marks
+                )
         elif isinstance(node, MaskByteNode):
             if pos < limit and (buf[pos] & node.mask) == node.value:
-                yield from self._iter_seq_matches(buf, limit, nodes, idx + 1, pos + 1, marks)
+                yield from self._iter_seq_matches(
+                    buf, limit, nodes, idx + 1, pos + 1, marks
+                )
         elif isinstance(node, RangeByteNode):
             if pos < limit and node.lo <= buf[pos] <= node.hi:
-                yield from self._iter_seq_matches(buf, limit, nodes, idx + 1, pos + 1, marks)
+                yield from self._iter_seq_matches(
+                    buf, limit, nodes, idx + 1, pos + 1, marks
+                )
         elif isinstance(node, GapNode):
             max_end = min(limit, pos + node.max_len)
             for skip in range(node.min_len, max_end - pos + 1):
@@ -689,7 +695,9 @@ class BytePattern:
         elif isinstance(node, AltNode):
             for branch in node.branches:
                 combined = branch + nodes[idx + 1 :]
-                yield from self._iter_seq_matches(buf, limit, combined, 0, pos, dict(marks))
+                yield from self._iter_seq_matches(
+                    buf, limit, combined, 0, pos, dict(marks)
+                )
         elif isinstance(node, CaptureNode):
             for cap_end, sub_marks in self._iter_seq_matches(
                 buf, limit, node.children, 0, pos, dict(marks)
@@ -792,7 +800,9 @@ class BytePattern:
                 if isinstance(node, CaptureNode):
                     if node.name in writes:
                         changed = True
-                        out.append(CaptureNode(node.name, (LiteralNode(writes[node.name]),)))
+                        out.append(
+                            CaptureNode(node.name, (LiteralNode(writes[node.name]),))
+                        )
                     elif node.name in nops:
                         lens = _seq_possible_lengths(node.children)
                         if not lens:

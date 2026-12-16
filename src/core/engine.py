@@ -254,12 +254,22 @@ def _execute_pattern_spec(
             if not (0 <= tgt < len(data)):
                 continue
             hi = min(len(data), tgt + win_len)
-            tm = tgt_pat.match_at(data, tgt, hi) if at_start else tgt_pat.search(data, tgt, hi)
+            tm = (
+                tgt_pat.match_at(data, tgt, hi)
+                if at_start
+                else tgt_pat.search(data, tgt, hi)
+            )
             if tm is not None:
                 if tm.start not in seen_targets:
                     seen_targets.add(tm.start)
                     _apply_pattern_actions(
-                        img, tm, writes, nop_list, rule.bit_and, rule.bit_or, rule.strip_reloc
+                        img,
+                        tm,
+                        writes,
+                        nop_list,
+                        rule.bit_and,
+                        rule.bit_or,
+                        rule.strip_reloc,
                     )
                     patched_sites += 1
             elif tgt_patched_pat is not None:
@@ -282,7 +292,11 @@ def _execute_pattern_spec(
                 already_sites,
                 f"{label} ({already_sites} cold-block site(s)) already patched.",
             )
-        return (PatchStatus.FAILED_NOT_FOUND, 0, f"{label} cold-block target not found.")
+        return (
+            PatchStatus.FAILED_NOT_FOUND,
+            0,
+            f"{label} cold-block target not found.",
+        )
 
     if matches:
         if rule.match == "unique" and len(matches) > 1:
@@ -337,10 +351,18 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
         ep_rva = img.entrypoint_rva()
         ep_off = img.rva_to_offset(ep_rva)
         if not isinstance(rule.write, str):
-            return (PatchStatus.FAILED_ERROR, 0, "entrypoint anchor requires string 'write'")
+            return (
+                PatchStatus.FAILED_ERROR,
+                0,
+                "entrypoint anchor requires string 'write'",
+            )
         payload = parse_byte_block(rule.write, resolver=img)
         if ep_off + len(payload) > len(data):
-            return (PatchStatus.FAILED_ERROR, 0, f"entrypoint offset 0x{ep_off:X} out of bounds")
+            return (
+                PatchStatus.FAILED_ERROR,
+                0,
+                f"entrypoint offset 0x{ep_off:X} out of bounds",
+            )
         if bytes(data[ep_off : ep_off + len(payload)]) == payload:
             return (
                 PatchStatus.ALREADY_PATCHED,
@@ -368,7 +390,9 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
                 )
         forbid_exp = anchor.get("forbid_export")
         if forbid_exp:
-            forbid_list = [forbid_exp] if isinstance(forbid_exp, str) else list(forbid_exp)
+            forbid_list = (
+                [forbid_exp] if isinstance(forbid_exp, str) else list(forbid_exp)
+            )
             if any(name in exports for name in forbid_list):
                 return (
                     PatchStatus.SKIPPED_NOT_APPLICABLE,
@@ -437,14 +461,22 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
         if img.is_x64:
             funcs = img.find_x64_string_xref_funcs(text, exact=exact, utf16=utf16)
             if not funcs:
-                return (PatchStatus.FAILED_NOT_FOUND, 0, f"String xref '{text}' not found.")
+                return (
+                    PatchStatus.FAILED_NOT_FOUND,
+                    0,
+                    f"String xref '{text}' not found.",
+                )
             fn_rva, fn_end = funcs[0]
             fn_off = img.rva_to_offset(fn_rva)
             fn_len = fn_end - fn_rva
         elif img.is_x86:
             xrefs = img.find_x86_string_xrefs(text, utf16=utf16)
             if not xrefs:
-                return (PatchStatus.FAILED_NOT_FOUND, 0, f"String xref '{text}' not found.")
+                return (
+                    PatchStatus.FAILED_NOT_FOUND,
+                    0,
+                    f"String xref '{text}' not found.",
+                )
             fn_off, fn_end_off = img.find_x86_func_bounds(
                 xrefs[0],
                 max_back=int(sx.get("max_back", 0x500)),
@@ -453,7 +485,11 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
             fn_rva = img.offset_to_rva(fn_off)
             fn_len = fn_end_off - fn_off
         else:
-            return (PatchStatus.SKIPPED_NOT_APPLICABLE, 0, "Unsupported machine for string_xref.")
+            return (
+                PatchStatus.SKIPPED_NOT_APPLICABLE,
+                0,
+                "Unsupported machine for string_xref.",
+            )
 
         # Optional caller-site byte check (e.g. distinguish 21H2 r8 vs 22H2+ rdx ABI)
         if "caller_has" in sx or "caller_not_has" in sx:
@@ -539,7 +575,11 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
                     return (PatchStatus.PATCHED, total_p, " ".join(msgs))
                 if total_a:
                     return (PatchStatus.ALREADY_PATCHED, total_a, " ".join(msgs))
-                return (PatchStatus.FAILED_NOT_FOUND, 0, f"{rule.title}: no site found in function.")
+                return (
+                    PatchStatus.FAILED_NOT_FOUND,
+                    0,
+                    f"{rule.title}: no site found in function.",
+                )
             if rule.find:
                 return _execute_pattern_spec(
                     img,
@@ -558,7 +598,11 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
         anchor_bytes = parse_byte_block(anchor["bytes_anchor"], resolver=img)
         a_idx = data.find(anchor_bytes)
         if a_idx == -1:
-            return (PatchStatus.FAILED_NOT_FOUND, 0, f"{rule.title}: anchor bytes not found.")
+            return (
+                PatchStatus.FAILED_NOT_FOUND,
+                0,
+                f"{rule.title}: anchor bytes not found.",
+            )
         lookback = int(anchor.get("lookback", 64))
         win_start = max(0, a_idx - lookback)
         if not rule.find:
@@ -574,7 +618,9 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
             else pat.derive_patched(writes=writes, nops=set(rule.nop))
         )
         unpatched_matches = list(pat.finditer(data, win_start, a_idx))
-        patched_matches = list(patched_pat.finditer(data, win_start, a_idx)) if patched_pat else []
+        patched_matches = (
+            list(patched_pat.finditer(data, win_start, a_idx)) if patched_pat else []
+        )
         last_unpatched = unpatched_matches[-1] if unpatched_matches else None
         last_patched = patched_matches[-1] if patched_matches else None
 
@@ -588,16 +634,30 @@ def _execute_anchor_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, in
             )
         if last_unpatched is not None:
             _apply_pattern_actions(
-                img, last_unpatched, writes, rule.nop, rule.bit_and, rule.bit_or, rule.strip_reloc
+                img,
+                last_unpatched,
+                writes,
+                rule.nop,
+                rule.bit_and,
+                rule.bit_or,
+                rule.strip_reloc,
             )
             return (
                 PatchStatus.PATCHED,
                 1,
                 f"Patched {rule.title} at offset 0x{last_unpatched.start:X}.",
             )
-        return (PatchStatus.FAILED_NOT_FOUND, 0, f"{rule.title}: target not found before anchor.")
+        return (
+            PatchStatus.FAILED_NOT_FOUND,
+            0,
+            f"{rule.title}: target not found before anchor.",
+        )
 
-    return (PatchStatus.FAILED_ERROR, 0, f"Unsupported anchor configuration: {anchor!r}")
+    return (
+        PatchStatus.FAILED_ERROR,
+        0,
+        f"Unsupported anchor configuration: {anchor!r}",
+    )
 
 
 _SECTION_PRIORITIES = {
@@ -611,15 +671,25 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
     detour = rule.detour or {}
     magic = cave.get("magic", "").encode("latin1")
     if magic and magic in img.data:
-        return (PatchStatus.ALREADY_PATCHED, 1, f"{rule.title} cave ({magic.decode()}) already installed.")
+        return (
+            PatchStatus.ALREADY_PATCHED,
+            1,
+            f"{rule.title} cave ({magic.decode()}) already installed.",
+        )
 
     if not rule.find:
-        return (PatchStatus.FAILED_ERROR, 0, "cave rule currently requires 'find' hook anchor")
+        return (
+            PatchStatus.FAILED_ERROR,
+            0,
+            "cave rule currently requires 'find' hook anchor",
+        )
 
     start, end = _section_bounds(img, rule.section)
     pat = BytePattern.compile(rule.find, resolver=img)
     matches = [
-        m for m in pat.finditer(img.data, start, end) if not _check_exclusions(img.data, m, rule, img)
+        m
+        for m in pat.finditer(img.data, start, end)
+        if not _check_exclusions(img.data, m, rule, img)
     ]
     if not matches:
         if rule.verify_patched:
@@ -633,7 +703,11 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
                 )
         return (PatchStatus.FAILED_NOT_FOUND, 0, f"{rule.title} hook site not found.")
     if rule.match == "unique" and len(matches) > 1:
-        return (PatchStatus.FAILED_AMBIGUOUS, 0, f"Multiple {rule.title} hook sites found.")
+        return (
+            PatchStatus.FAILED_AMBIGUOUS,
+            0,
+            f"Multiple {rule.title} hook sites found.",
+        )
 
     m = matches[0]
     hook_mark = detour.get("from", "hook")
@@ -661,7 +735,11 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
             section_name=str(cave.get("section", ".wpop")).encode("latin1"),
         )
     if cave_info is None:
-        return (PatchStatus.FAILED_ERROR, 0, f"No {len(payload)}-byte executable cave available.")
+        return (
+            PatchStatus.FAILED_ERROR,
+            0,
+            f"No {len(payload)}-byte executable cave available.",
+        )
 
     sec, cave_off, cave_rva, sec_name = cave_info
 
@@ -682,7 +760,7 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
     img.write_cave(sec, cave_off, bytes(payload))
     jmp_rel = cave_rva - (hook_rva + 5)
     img.data[hook_off : hook_off + patch_len] = (
-        b"\xE9" + struct.pack("<i", jmp_rel) + (b"\x90" * (patch_len - 5))
+        b"\xe9" + struct.pack("<i", jmp_rel) + (b"\x90" * (patch_len - 5))
     )
     return (
         PatchStatus.PATCHED,
@@ -720,15 +798,38 @@ def _execute_rule(
     if rule.include_popf:
         inc_path = (spec.path.parent / rule.include_popf).resolve()
         sub_spec = load_popf(inc_path)
-        sub_res = apply_popf_to_image(img, sub_spec, options={r.option: True for r in sub_spec.rules if r.option})
+        sub_res = apply_popf_to_image(
+            img, sub_spec, options={r.option: True for r in sub_spec.rules if r.option}
+        )
         if sub_res.failed:
-            return RuleResult(rule.name, rule.title, PatchStatus.FAILED_ERROR, message=f"Included {rule.include_popf} failed.")
+            return RuleResult(
+                rule.name,
+                rule.title,
+                PatchStatus.FAILED_ERROR,
+                message=f"Included {rule.include_popf} failed.",
+            )
         if sub_res.patched_count:
-            return RuleResult(rule.name, rule.title, PatchStatus.PATCHED, sites=sub_res.patched_count)
+            return RuleResult(
+                rule.name, rule.title, PatchStatus.PATCHED, sites=sub_res.patched_count
+            )
         if sub_res.already_patched_count:
-            return RuleResult(rule.name, rule.title, PatchStatus.ALREADY_PATCHED, sites=sub_res.already_patched_count)
-        status = PatchStatus.FAILED_NOT_FOUND if rule.required else PatchStatus.SKIPPED_NOT_APPLICABLE
-        return RuleResult(rule.name, rule.title, status, message=f"Included {rule.include_popf} did not match.")
+            return RuleResult(
+                rule.name,
+                rule.title,
+                PatchStatus.ALREADY_PATCHED,
+                sites=sub_res.already_patched_count,
+            )
+        status = (
+            PatchStatus.FAILED_NOT_FOUND
+            if rule.required
+            else PatchStatus.SKIPPED_NOT_APPLICABLE
+        )
+        return RuleResult(
+            rule.name,
+            rule.title,
+            status,
+            message=f"Included {rule.include_popf} did not match.",
+        )
 
     # Algorithmic built-in op
     if rule.op:
@@ -745,10 +846,18 @@ def _execute_rule(
             "patched": PatchStatus.PATCHED,
             "already_patched": PatchStatus.ALREADY_PATCHED,
             "skipped": PatchStatus.SKIPPED_NOT_APPLICABLE,
-            "not_found": PatchStatus.FAILED_NOT_FOUND if rule.required else PatchStatus.SKIPPED_NOT_APPLICABLE,
+            "not_found": PatchStatus.FAILED_NOT_FOUND
+            if rule.required
+            else PatchStatus.SKIPPED_NOT_APPLICABLE,
             "error": PatchStatus.FAILED_ERROR,
         }
-        return RuleResult(rule.name, rule.title, status_map.get(st_name, PatchStatus.FAILED_ERROR), sites=1 if st_name in ("patched", "already_patched") else 0, message=msg)
+        return RuleResult(
+            rule.name,
+            rule.title,
+            status_map.get(st_name, PatchStatus.FAILED_ERROR),
+            sites=1 if st_name in ("patched", "already_patched") else 0,
+            message=msg,
+        )
 
     # Cave + detour rule
     if rule.cave is not None:
@@ -793,19 +902,41 @@ def _execute_rule(
                 total_patched += sites
                 msgs.append(msg)
                 if rule.variant_mode == "first":
-                    return RuleResult(rule.name, rule.title, PatchStatus.PATCHED, sites, msg)
+                    return RuleResult(
+                        rule.name, rule.title, PatchStatus.PATCHED, sites, msg
+                    )
             elif st == PatchStatus.ALREADY_PATCHED:
                 total_already += sites
                 msgs.append(msg)
                 if rule.variant_mode == "first":
-                    return RuleResult(rule.name, rule.title, PatchStatus.ALREADY_PATCHED, sites, msg)
+                    return RuleResult(
+                        rule.name, rule.title, PatchStatus.ALREADY_PATCHED, sites, msg
+                    )
 
         if total_patched:
-            return RuleResult(rule.name, rule.title, PatchStatus.PATCHED, total_patched, " ".join(msgs))
+            return RuleResult(
+                rule.name,
+                rule.title,
+                PatchStatus.PATCHED,
+                total_patched,
+                " ".join(msgs),
+            )
         if total_already:
-            return RuleResult(rule.name, rule.title, PatchStatus.ALREADY_PATCHED, total_already, " ".join(msgs))
-        st = PatchStatus.FAILED_NOT_FOUND if rule.required else PatchStatus.SKIPPED_NOT_APPLICABLE
-        return RuleResult(rule.name, rule.title, st, 0, f"{rule.title}: no variant matched.")
+            return RuleResult(
+                rule.name,
+                rule.title,
+                PatchStatus.ALREADY_PATCHED,
+                total_already,
+                " ".join(msgs),
+            )
+        st = (
+            PatchStatus.FAILED_NOT_FOUND
+            if rule.required
+            else PatchStatus.SKIPPED_NOT_APPLICABLE
+        )
+        return RuleResult(
+            rule.name, rule.title, st, 0, f"{rule.title}: no variant matched."
+        )
 
     # Single-pattern rule
     st, sites, msg = _execute_pattern_spec(
@@ -888,12 +1019,20 @@ def apply_popf_batch_to_file(
             all_results.append((spec, res))
             if res.failed:
                 return False
-            if spec.require_any_match and res.patched_count == 0 and res.already_patched_count == 0:
+            if (
+                spec.require_any_match
+                and res.patched_count == 0
+                and res.already_patched_count == 0
+            ):
                 if spec.allow_skip or bool(opts.get("optional", False)):
                     if verbose:
-                        print(f"[*] Skipping '{spec.id}' (not applicable to this Windows version).")
+                        print(
+                            f"[*] Skipping '{spec.id}' (not applicable to this Windows version)."
+                        )
                     return True
-                print(f"[-] Error: No target sites matched for '{spec.id}' in {input_path}.")
+                print(
+                    f"[-] Error: No target sites matched for '{spec.id}' in {input_path}."
+                )
                 return False
 
         modified_data = img.data

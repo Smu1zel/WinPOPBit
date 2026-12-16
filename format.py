@@ -23,7 +23,7 @@ def collect_targets() -> List[str]:
         targets.append(str(path))
 
     # Recursively formatted directories.
-    for directory in ("debug", "src"):
+    for directory in ("debug", "src", "tests", "scripts"):
         directory_path = ROOT / directory
         if directory_path.is_dir():
             targets.append(str(directory_path))

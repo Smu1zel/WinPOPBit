@@ -201,7 +201,9 @@ def _menu_patch():
     catalog = []
     for spec in specs.values():
         target_names = list(dict.fromkeys(os.path.basename(t) for t in spec.targets))
-        target_disp = " / ".join(target_names[:3]) + (" ..." if len(target_names) > 3 else "")
+        target_disp = " / ".join(target_names[:3]) + (
+            " ..." if len(target_names) > 3 else ""
+        )
         catalog.append(
             (
                 _GROUP_ORDER.get(spec.group, 99),
@@ -251,7 +253,9 @@ def _menu_patch():
     if out != "-":
         args += ["-o", out]
 
-    opts = _ask("Extra options as KEY=VALUE, space separated (blank for none)", default="")
+    opts = _ask(
+        "Extra options as KEY=VALUE, space separated (blank for none)", default=""
+    )
     if opts is None:
         return None
     for opt in opts.split():

@@ -32,7 +32,7 @@ OP_REGISTRY: dict[
 
 def register_op(name: str):
     def decorator(
-        fn: Callable[[PEImage, dict[str, Any], dict[str, Any]], tuple[str, str]]
+        fn: Callable[[PEImage, dict[str, Any], dict[str, Any]], tuple[str, str]],
     ):
         OP_REGISTRY[name] = fn
         return fn
@@ -150,12 +150,18 @@ def op_win10_legacy_pte_mask_populator(
     )
     pm = prot_loop_pat.search(data)
     if not pm or pm.group(1) != pm.group(4):
-        return ("not_found", "Legacy 1507-1607 MmProtectToPteMask populator not present.")
+        return (
+            "not_found",
+            "Legacy 1507-1607 MmProtectToPteMask populator not present.",
+        )
 
     tva = int.from_bytes(pm.group(1), "little")
     tva4 = int.from_bytes(pm.group(2), "little")
     if tva4 != tva + 4:
-        return ("not_found", "Matched loop operands do not reference contiguous table_va+4.")
+        return (
+            "not_found",
+            "Matched loop operands do not reference contiguous table_va+4.",
+        )
 
     imm_off = pm.start(3)
     patched = False
@@ -180,7 +186,9 @@ def op_win10_legacy_pte_mask_populator(
         we = min(len(data), idx + 128)
         for mo in va14_or_pat.finditer(data, ws, we):
             s_off, e_off = mo.span()
-            if not_guard_pat.search(data, max(0, s_off - 24), min(len(data), e_off + 24)):
+            if not_guard_pat.search(
+                data, max(0, s_off - 24), min(len(data), e_off + 24)
+            ):
                 sites.add((s_off, e_off))
 
     for s_off, e_off in sorted(sites):
@@ -192,7 +200,10 @@ def op_win10_legacy_pte_mask_populator(
             "patched",
             f"Disabled runtime MmProtectToPteMask populator (VA 0x{tva:08X}) and NOPed {len(sites)} legacy XD write(s).",
         )
-    return ("already_patched", f"Runtime MmProtectToPteMask populator (VA 0x{tva:08X}) already patched.")
+    return (
+        "already_patched",
+        f"Runtime MmProtectToPteMask populator (VA 0x{tva:08X}) already patched.",
+    )
 
 
 @register_op("winload_legacy_efer_skip")
@@ -231,7 +242,10 @@ def op_winload_legacy_efer_skip(
             f"Patched legacy OslpMain/RmMain direct EFER.NXE setup at 0x{jmp_off:X} (75 {disp:02X} -> EB {expected_patched:02X}).",
         )
     if opcode == 0xEB and disp == expected_patched:
-        return ("already_patched", "Legacy OslpMain/RmMain direct EFER.NXE setup already bypassed.")
+        return (
+            "already_patched",
+            "Legacy OslpMain/RmMain direct EFER.NXE setup already bypassed.",
+        )
     return ("not_found", "Direct EFER.NXE jump displacement mismatch.")
 
 
@@ -252,7 +266,10 @@ def op_hwreqchk_hook_sysinfo(
         "GetHardwareRequirementSystemInfoV3",
     )
     if any(name not in exports for name in needed):
-        return ("skipped", "24H2+ GetHardwareRequirementSystemInfo/V3 exports not present.")
+        return (
+            "skipped",
+            "24H2+ GetHardwareRequirementSystemInfo/V3 exports not present.",
+        )
 
     eval1_fr = img.find_pdata_func(exports["EvaluateHardwareRequirement"])
     eval2_fr = img.find_pdata_func(exports["EvaluateHardwareRequirementV2"])
@@ -354,7 +371,7 @@ def op_early_bugcheck_winload_fb_hook(
             win_end = min(len(data), pos + 320)
             window = data[win_start:win_end]
 
-            if b"\xC6\x43\x11\x01\x89\x43\x28" in window:
+            if b"\xc6\x43\x11\x01\x89\x43\x28" in window:
                 return (
                     "already_patched",
                     "winload already natively pre-maps the framebuffer (Windows 8.0/8.1).",
@@ -385,34 +402,36 @@ def op_early_bugcheck_winload_fb_hook(
         )
         if m_alloc:
             pages_off = tag_pos + m_alloc.start(1)
-            if (
-                data[pages_off] == 0x04
-                and data[map_size_off : map_size_off + 4] == struct.pack("<I", 0x4000)
-            ):
+            if data[pages_off] == 0x04 and data[
+                map_size_off : map_size_off + 4
+            ] == struct.pack("<I", 0x4000):
                 data[pages_off] = scratch_pages
                 data[map_size_off : map_size_off + 4] = struct.pack("<I", scratch_total)
                 any_patched = True
                 msgs.append(
                     f"Expanded 32-bit winload scratch buffer at 0x{pages_off:X}/0x{map_size_off:X} (16 KB -> 128 KB)."
                 )
-            elif (
-                data[pages_off] == scratch_pages
-                and data[map_size_off : map_size_off + 4] == struct.pack("<I", scratch_total)
-            ):
+            elif data[pages_off] == scratch_pages and data[
+                map_size_off : map_size_off + 4
+            ] == struct.pack("<I", scratch_total):
                 msgs.append("32-bit winload scratch buffer already expanded.")
 
         tail = data[after_scratch_off : after_scratch_off + 16]
         if len(tail) < 12 or tail[0] != 0xA1:
             return (
                 "patched" if any_patched else "not_found",
-                " ".join(msgs) or "Unexpected bytes after scratch map in 32-bit winload.",
+                " ".join(msgs)
+                or "Unexpected bytes after scratch map in 32-bit winload.",
             )
 
         hook_off = after_scratch_off + 5
         if tail[5] == 0xE9 and tail[10:12] == b"\x90\x90":
             return (
                 "patched" if any_patched else "already_patched",
-                " ".join(msgs + ["32-bit winload framebuffer pre-mapping hook already applied."]),
+                " ".join(
+                    msgs
+                    + ["32-bit winload framebuffer pre-mapping hook already applied."]
+                ),
             )
 
         if tail[5:12] == bytes.fromhex("C6431100894328"):
@@ -428,27 +447,44 @@ def op_early_bugcheck_winload_fb_hook(
         map_fn_rva, map_fn_off = img.follow_rel32(call_disp_off)
         m_ret = re.search(rb"\xC2(.)\x00", data[map_fn_off : map_fn_off + 0x500])
         if not m_ret:
-            return ("error", f"Could not detect BlMmMapPhysicalAddressEx convention at RVA 0x{map_fn_rva:X}.")
+            return (
+                "error",
+                f"Could not detect BlMmMapPhysicalAddressEx convention at RVA 0x{map_fn_rva:X}.",
+            )
 
         ret_bytes = m_ret.group(1)[0]
         conv_map = {0x18: "stdcall_18", 0x14: "fastcall_14", 0x10: "fastcall_10"}
         if ret_bytes not in conv_map:
-            return ("error", f"Unsupported BlMmMapPhysicalAddressEx ret 0x{ret_bytes:X}.")
+            return (
+                "error",
+                f"Unsupported BlMmMapPhysicalAddressEx ret 0x{ret_bytes:X}.",
+            )
         conv = conv_map[ret_bytes]
 
-        payload = bytearray(parse_byte_block(params[f"x86_{conv}_payload"], resolver=img))
+        payload = bytearray(
+            parse_byte_block(params[f"x86_{conv}_payload"], resolver=img)
+        )
         fixups = params.get(f"x86_{conv}_fixups", [])
         cave_info = img.find_exec_cave(
-            len(payload), padding_bytes=(0x00,), section_priority=early_bugcheck_section_priority
+            len(payload),
+            padding_bytes=(0x00,),
+            section_priority=early_bugcheck_section_priority,
         )
         if cave_info is None:
-            return ("error", f"No {len(payload)}-byte executable code cave available in 32-bit winload.")
+            return (
+                "error",
+                f"No {len(payload)}-byte executable code cave available in 32-bit winload.",
+            )
 
         sec, cave_off, cave_rva, sec_name = cave_info
         hook_rva = img.offset_to_rva(hook_off)
         return_rva = hook_rva + patch_len
         err = apply_cave_fixups(
-            payload, cave_rva, fixups, {"@map_fn": map_fn_rva, "@return": return_rva}, img
+            payload,
+            cave_rva,
+            fixups,
+            {"@map_fn": map_fn_rva, "@return": return_rva},
+            img,
         )
         if err:
             return ("error", f"32-bit winload cave fixup error: {err}")
@@ -456,7 +492,7 @@ def op_early_bugcheck_winload_fb_hook(
         img.write_cave(sec, cave_off, bytes(payload))
         jmp_rel = cave_rva - (hook_rva + 5)
         data[hook_off : hook_off + patch_len] = (
-            b"\xE9" + struct.pack("<i", jmp_rel) + (b"\x90" * (patch_len - 5))
+            b"\xe9" + struct.pack("<i", jmp_rel) + (b"\x90" * (patch_len - 5))
         )
         msgs.append(
             f"Patched 32-bit winload BgGetContext framebuffer pre-mapping at 0x{hook_off:X} -> "
@@ -473,8 +509,8 @@ def op_early_bugcheck_winload_fb_hook(
             window = data[win_start:win_end]
 
             if (
-                b"\xC6\x47\x21\x01\x48\x89\x47\x40" in window
-                or b"\xC6\x43\x21\x01\x48\x89\x43\x40" in window
+                b"\xc6\x47\x21\x01\x48\x89\x47\x40" in window
+                or b"\xc6\x43\x21\x01\x48\x89\x43\x40" in window
             ):
                 return (
                     "already_patched",
@@ -504,34 +540,36 @@ def op_early_bugcheck_winload_fb_hook(
         m_pages = re.search(rb"\xBA(\x04|\x20)\x00\x00\x00", pre_slice)
         if m_pages:
             pages_off = win_start + m_pages.start(1)
-            if (
-                data[pages_off] == 0x04
-                and data[map_size_off : map_size_off + 4] == struct.pack("<I", 0x4000)
-            ):
+            if data[pages_off] == 0x04 and data[
+                map_size_off : map_size_off + 4
+            ] == struct.pack("<I", 0x4000):
                 data[pages_off] = scratch_pages
                 data[map_size_off : map_size_off + 4] = struct.pack("<I", scratch_total)
                 any_patched = True
                 msgs.append(
                     f"Expanded 64-bit winload scratch buffer at 0x{pages_off:X}/0x{map_size_off:X} (16 KB -> 128 KB)."
                 )
-            elif (
-                data[pages_off] == scratch_pages
-                and data[map_size_off : map_size_off + 4] == struct.pack("<I", scratch_total)
-            ):
+            elif data[pages_off] == scratch_pages and data[
+                map_size_off : map_size_off + 4
+            ] == struct.pack("<I", scratch_total):
                 msgs.append("64-bit winload scratch buffer already expanded.")
 
         tail = data[after_scratch_off : after_scratch_off + 16]
-        if len(tail) < 15 or tail[:3] != b"\x48\x8B\x05":
+        if len(tail) < 15 or tail[:3] != b"\x48\x8b\x05":
             return (
                 "patched" if any_patched else "not_found",
-                " ".join(msgs) or f"Unexpected bytes after scratch map in 64-bit winload: {tail[:15].hex()}.",
+                " ".join(msgs)
+                or f"Unexpected bytes after scratch map in 64-bit winload: {tail[:15].hex()}.",
             )
 
         hook_off = after_scratch_off + 7
         if tail[7] == 0xE9 and tail[12:15] == b"\x90\x90\x90":
             return (
                 "patched" if any_patched else "already_patched",
-                " ".join(msgs + ["64-bit winload framebuffer pre-mapping hook already applied."]),
+                " ".join(
+                    msgs
+                    + ["64-bit winload framebuffer pre-mapping hook already applied."]
+                ),
             )
 
         if not (
@@ -550,16 +588,25 @@ def op_early_bugcheck_winload_fb_hook(
         payload = bytearray(parse_byte_block(params["x64_payload"], resolver=img))
         fixups = params.get("x64_fixups", [])
         cave_info = img.find_exec_cave(
-            len(payload), padding_bytes=(0x00,), section_priority=early_bugcheck_section_priority
+            len(payload),
+            padding_bytes=(0x00,),
+            section_priority=early_bugcheck_section_priority,
         )
         if cave_info is None:
-            return ("error", f"No {len(payload)}-byte executable code cave available in 64-bit winload.")
+            return (
+                "error",
+                f"No {len(payload)}-byte executable code cave available in 64-bit winload.",
+            )
 
         sec, cave_off, cave_rva, sec_name = cave_info
         hook_rva = img.offset_to_rva(hook_off)
         return_rva = hook_rva + patch_len
         err = apply_cave_fixups(
-            payload, cave_rva, fixups, {"@map_fn": map_fn_rva, "@return": return_rva}, img
+            payload,
+            cave_rva,
+            fixups,
+            {"@map_fn": map_fn_rva, "@return": return_rva},
+            img,
         )
         if err:
             return ("error", f"64-bit winload cave fixup error: {err}")
@@ -567,7 +614,7 @@ def op_early_bugcheck_winload_fb_hook(
         img.write_cave(sec, cave_off, bytes(payload))
         jmp_rel = cave_rva - (hook_rva + 5)
         data[hook_off : hook_off + patch_len] = (
-            b"\xE9" + struct.pack("<i", jmp_rel) + b"\x90\x90\x90"
+            b"\xe9" + struct.pack("<i", jmp_rel) + b"\x90\x90\x90"
         )
         msgs.append(
             f"Patched 64-bit winload BgGetContext framebuffer pre-mapping at 0x{hook_off:X} -> "
@@ -575,7 +622,10 @@ def op_early_bugcheck_winload_fb_hook(
         )
         return ("patched", " ".join(msgs))
 
-    return ("skipped", f"Unsupported machine 0x{img.machine:04X} for winload early bugcheck.")
+    return (
+        "skipped",
+        f"Unsupported machine 0x{img.machine:04X} for winload early bugcheck.",
+    )
 
 
 @register_op("setupplatform_bcd_hook")
@@ -590,7 +640,10 @@ def op_setupplatform_bcd_hook(
     patch_ni = bool(options.get("patch_nointegritychecks", True))
     patch_nx = bool(options.get("patch_nx_policy", False))
     if not patch_ni and not patch_nx:
-        return ("skipped", "Both patch_nointegritychecks and patch_nx_policy are disabled.")
+        return (
+            "skipped",
+            "Both patch_nointegritychecks and patch_nx_policy are disabled.",
+        )
 
     tag = f"ni{int(patch_ni)}_nx{int(patch_nx)}"
     magic = str(params.get("magic", "WPBD")).encode("latin1")
@@ -610,13 +663,15 @@ def op_setupplatform_bcd_hook(
         # Mode 1: statically linked __fastcall BcdSetElementDataWithFlags (Win8.1 / Win10 1507-22H2)
         fastcall_fn_rva = None
         for m_nx in re.finditer(
-            rb"\x6A\x08.{0,16}?\xBA\x20\x00\x00\x25.{0,12}?\xE8(.{4})", raw_bytes, re.DOTALL
+            rb"\x6A\x08.{0,16}?\xBA\x20\x00\x00\x25.{0,12}?\xE8(.{4})",
+            raw_bytes,
+            re.DOTALL,
         ):
             try:
                 cand_rva, cand_off = img.follow_rel32(m_nx.start(1))
             except Exception:
                 continue
-            if bytes(data[cand_off : cand_off + 4]) == b"\x55\x89\xE5\xE9":
+            if bytes(data[cand_off : cand_off + 4]) == b"\x55\x89\xe5\xe9":
                 continue
             fastcall_fn_rva = cand_rva
             break
@@ -630,9 +685,11 @@ def op_setupplatform_bcd_hook(
                     continue
                 body_sig = bytes(data[cand_off : cand_off + 64])
                 if (
-                    (body_sig[:5] == b"\x8B\xFF\x55\x8B\xEC" or body_sig[0] == 0xE9)
-                    and (body_sig[5:8] == b"\x83\xE4\xF8" or body_sig[5:7] == b"\x83\xEC")
-                    and b"\xB8\x0D\x00\x00\xC0" in body_sig
+                    (body_sig[:5] == b"\x8b\xff\x55\x8b\xec" or body_sig[0] == 0xE9)
+                    and (
+                        body_sig[5:8] == b"\x83\xe4\xf8" or body_sig[5:7] == b"\x83\xec"
+                    )
+                    and b"\xb8\x0d\x00\x00\xc0" in body_sig
                 ):
                     fastcall_fn_rva = cand_rva
                     break
@@ -644,7 +701,7 @@ def op_setupplatform_bcd_hook(
 
             if (
                 pro[0] == 0xE9
-                and (pro[5:8] == b"\x83\xE4\xF8" or pro[5:7] == b"\x83\xEC")
+                and (pro[5:8] == b"\x83\xe4\xf8" or pro[5:7] == b"\x83\xec")
                 and magic in data
             ):
                 return (
@@ -652,13 +709,16 @@ def op_setupplatform_bcd_hook(
                     f"BcdSetElementDataWithFlags at RVA 0x{fn_rva:X} is already hooked.",
                 )
 
-            if pro[:5] == b"\x8B\xFF\x55\x8B\xEC" and (
-                pro[5:8] == b"\x83\xE4\xF8" or pro[5:7] == b"\x83\xEC"
+            if pro[:5] == b"\x8b\xff\x55\x8b\xec" and (
+                pro[5:8] == b"\x83\xe4\xf8" or pro[5:7] == b"\x83\xec"
             ):
                 payload, fixups = _load_payload("x86_fastcall")
                 cave_info = img.alloc_exec_cave(len(payload))
                 if cave_info is None:
-                    return ("error", "Could not allocate executable code cave in 32-bit BCD binary.")
+                    return (
+                        "error",
+                        "Could not allocate executable code cave in 32-bit BCD binary.",
+                    )
 
                 sec, cave_off, cave_rva, sec_name = cave_info
                 err = apply_cave_fixups(
@@ -668,7 +728,9 @@ def op_setupplatform_bcd_hook(
                     return ("error", f"x86_fastcall fixup error: {err}")
 
                 img.write_cave(sec, cave_off, bytes(payload))
-                data[fn_off : fn_off + 5] = b"\xE9" + struct.pack("<i", cave_rva - (fn_rva + 5))
+                data[fn_off : fn_off + 5] = b"\xe9" + struct.pack(
+                    "<i", cave_rva - (fn_rva + 5)
+                )
                 return (
                     "patched",
                     f"Hooked 32-bit BcdSetElementDataWithFlags (__fastcall) at RVA 0x{fn_rva:X} "
@@ -685,9 +747,9 @@ def op_setupplatform_bcd_hook(
             except Exception:
                 continue
             body_sig = bytes(data[fn_off : fn_off + 64])
-            if b"\x85\xC9\x75\x0E\x85\xFF\x74\x0A\xB8\x0D\x00\x00\xC0" not in body_sig:
+            if b"\x85\xc9\x75\x0e\x85\xff\x74\x0a\xb8\x0d\x00\x00\xc0" not in body_sig:
                 continue
-            if not (body_sig[5:8] == b"\x83\xE4\xF8" or body_sig[5:7] == b"\x83\xEC"):
+            if not (body_sig[5:8] == b"\x83\xe4\xf8" or body_sig[5:7] == b"\x83\xec"):
                 continue
 
             if body_sig[0] == 0xE9 and magic in data:
@@ -696,11 +758,14 @@ def op_setupplatform_bcd_hook(
                     f"Win8.0 BcdSetElementDataWithFlags at RVA 0x{fn_rva:X} is already hooked.",
                 )
 
-            if body_sig[:5] == b"\x8B\xFF\x55\x8B\xEC":
+            if body_sig[:5] == b"\x8b\xff\x55\x8b\xec":
                 payload, fixups = _load_payload("x86_win80_ltcg")
                 cave_info = img.alloc_exec_cave(len(payload))
                 if cave_info is None:
-                    return ("error", "Could not allocate executable code cave in Win8.0 BCD binary.")
+                    return (
+                        "error",
+                        "Could not allocate executable code cave in Win8.0 BCD binary.",
+                    )
 
                 sec, cave_off, cave_rva, sec_name = cave_info
                 err = apply_cave_fixups(
@@ -710,7 +775,9 @@ def op_setupplatform_bcd_hook(
                     return ("error", f"x86_win80_ltcg fixup error: {err}")
 
                 img.write_cave(sec, cave_off, bytes(payload))
-                data[fn_off : fn_off + 5] = b"\xE9" + struct.pack("<i", cave_rva - (fn_rva + 5))
+                data[fn_off : fn_off + 5] = b"\xe9" + struct.pack(
+                    "<i", cave_rva - (fn_rva + 5)
+                )
                 return (
                     "patched",
                     f"Hooked 32-bit Win8.0 BcdSetElementDataWithFlags (LTCG) at RVA 0x{fn_rva:X} "
@@ -719,7 +786,9 @@ def op_setupplatform_bcd_hook(
                 )
 
         # Mode 2: Windows 10 21390+ delay-imported __stdcall bcd.dll!BcdSetElementData
-        iat_va = img.find_import_iat_va(b"BcdSetElementData", dll_substr=b"bcd", delay_first=True)
+        iat_va = img.find_import_iat_va(
+            b"BcdSetElementData", dll_substr=b"bcd", delay_first=True
+        )
         if iat_va:
             if magic in data:
                 return (
@@ -728,18 +797,26 @@ def op_setupplatform_bcd_hook(
                 )
 
             iat_rva = iat_va - img.image_base
-            call_pat = b"\xFF\x15" + struct.pack("<I", iat_va)
+            call_pat = b"\xff\x15" + struct.pack("<I", iat_va)
             call_offs = [m.start() for m in re.finditer(re.escape(call_pat), data)]
             if not call_offs:
-                return ("not_found", "No FF 15 [BcdSetElementData] call sites found in 32-bit binary.")
+                return (
+                    "not_found",
+                    "No FF 15 [BcdSetElementData] call sites found in 32-bit binary.",
+                )
 
             payload, fixups = _load_payload("x86_stdcall_iat")
             cave_info = img.alloc_exec_cave(len(payload))
             if cave_info is None:
-                return ("error", "Could not allocate executable code cave in 32-bit setupplatform.dll.")
+                return (
+                    "error",
+                    "Could not allocate executable code cave in 32-bit setupplatform.dll.",
+                )
 
             sec, cave_off, cave_rva, sec_name = cave_info
-            err = apply_cave_fixups(payload, cave_rva, fixups, {"@iat_bcd": iat_rva}, img)
+            err = apply_cave_fixups(
+                payload, cave_rva, fixups, {"@iat_bcd": iat_rva}, img
+            )
             if err:
                 return ("error", f"x86_stdcall_iat fixup error: {err}")
 
@@ -749,7 +826,7 @@ def op_setupplatform_bcd_hook(
             for off in call_offs:
                 call_rva = img.offset_to_rva(off)
                 rel = cave_rva - (call_rva + 5)
-                data[off : off + 6] = b"\xE8" + struct.pack("<i", rel) + b"\x90"
+                data[off : off + 6] = b"\xe8" + struct.pack("<i", rel) + b"\x90"
                 reloc_rvas.add(call_rva + 2)
 
             stripped = img.strip_reloc_rvas(reloc_rvas)
@@ -760,12 +837,20 @@ def op_setupplatform_bcd_hook(
                 f"nointegritychecks={patch_ni}, nx_alwaysoff={patch_nx}).",
             )
 
-        return ("not_found", "Could not locate BcdSetElementData(WithFlags) in 32-bit binary.")
+        return (
+            "not_found",
+            "Could not locate BcdSetElementData(WithFlags) in 32-bit binary.",
+        )
 
     if img.is_x64:
-        iat_va = img.find_import_iat_va(b"BcdSetElementData", dll_substr=b"bcd", delay_first=True)
+        iat_va = img.find_import_iat_va(
+            b"BcdSetElementData", dll_substr=b"bcd", delay_first=True
+        )
         if not iat_va:
-            return ("not_found", "Delay-imported bcd.dll!BcdSetElementData not found in 64-bit binary.")
+            return (
+                "not_found",
+                "Delay-imported bcd.dll!BcdSetElementData not found in 64-bit binary.",
+            )
 
         if magic in data:
             return (
@@ -783,7 +868,7 @@ def op_setupplatform_bcd_hook(
             dat = data[raw_ptr : raw_ptr + sec.SizeOfRawData]
             pos = 0
             while True:
-                idx = dat.find(b"\xFF\x15", pos)
+                idx = dat.find(b"\xff\x15", pos)
                 if idx == -1 or idx > len(dat) - 6:
                     break
                 disp = struct.unpack_from("<i", dat, idx + 2)[0]
@@ -792,12 +877,18 @@ def op_setupplatform_bcd_hook(
                 pos = idx + 1
 
         if not call_sites:
-            return ("not_found", "No RIP-relative FF 15 [BcdSetElementData] calls found in 64-bit binary.")
+            return (
+                "not_found",
+                "No RIP-relative FF 15 [BcdSetElementData] calls found in 64-bit binary.",
+            )
 
         payload, fixups = _load_payload("x64_iat")
         cave_info = img.alloc_exec_cave(len(payload))
         if cave_info is None:
-            return ("error", "Could not allocate executable code cave in 64-bit setupplatform.dll.")
+            return (
+                "error",
+                "Could not allocate executable code cave in 64-bit setupplatform.dll.",
+            )
 
         sec, cave_off, cave_rva, sec_name = cave_info
         err = apply_cave_fixups(payload, cave_rva, fixups, {"@iat_bcd": iat_rva}, img)
@@ -807,7 +898,7 @@ def op_setupplatform_bcd_hook(
         img.write_cave(sec, cave_off, bytes(payload))
         for off, call_rva in call_sites:
             rel = cave_rva - (call_rva + 5)
-            data[off : off + 6] = b"\xE8" + struct.pack("<i", rel) + b"\x90"
+            data[off : off + 6] = b"\xe8" + struct.pack("<i", rel) + b"\x90"
 
         return (
             "patched",
@@ -816,4 +907,7 @@ def op_setupplatform_bcd_hook(
             f"nointegritychecks={patch_ni}, nx_alwaysoff={patch_nx}).",
         )
 
-    return ("skipped", f"Unsupported machine 0x{img.machine:04X} for setupplatform_bcd.")
+    return (
+        "skipped",
+        f"Unsupported machine 0x{img.machine:04X} for setupplatform_bcd.",
+    )

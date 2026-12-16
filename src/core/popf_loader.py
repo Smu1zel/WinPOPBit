@@ -153,13 +153,17 @@ def _check_c99_subset(obj: Any, ctx: str, depth: int = 0) -> None:
     if isinstance(obj, str):
         return
     if isinstance(obj, float):
-        raise PopfValidationError(f"{ctx}: floats are forbidden in .popf v1 (C99 subset)")
+        raise PopfValidationError(
+            f"{ctx}: floats are forbidden in .popf v1 (C99 subset)"
+        )
     if isinstance(obj, (datetime.datetime, datetime.date, datetime.time)):
         raise PopfValidationError(
             f"{ctx}: TOML date/time literals are forbidden in .popf v1 (C99 subset)"
         )
     if depth > 6:
-        raise PopfValidationError(f"{ctx}: container nesting depth exceeds C99 subset limit")
+        raise PopfValidationError(
+            f"{ctx}: container nesting depth exceeds C99 subset limit"
+        )
     if isinstance(obj, list):
         for i, item in enumerate(obj):
             _check_c99_subset(item, f"{ctx}[{i}]", depth + 1)
@@ -183,7 +187,9 @@ def _normalize_list_of_dicts(val: Any, ctx: str) -> list[dict[str, Any]]:
     raise PopfValidationError(f"{ctx}: expected table or array of tables")
 
 
-def _parse_rule(rule_name: str, raw: dict[str, Any], file_arch: str, path: Path) -> PatchRule:
+def _parse_rule(
+    rule_name: str, raw: dict[str, Any], file_arch: str, path: Path
+) -> PatchRule:
     ctx = f"{path.name}:[patch.{rule_name}]"
     if not isinstance(raw, dict):
         raise PopfValidationError(f"{ctx}: must be a table")
@@ -195,13 +201,17 @@ def _parse_rule(rule_name: str, raw: dict[str, Any], file_arch: str, path: Path)
     title = raw.get("title", "")
     why = raw.get("why", "")
     if not isinstance(title, str) or not title.strip():
-        raise PopfValidationError(f"{ctx}: missing required documentation field 'title'")
+        raise PopfValidationError(
+            f"{ctx}: missing required documentation field 'title'"
+        )
     if not isinstance(why, str) or not why.strip():
         raise PopfValidationError(f"{ctx}: missing required documentation field 'why'")
 
     arch = raw.get("arch", file_arch)
     if arch not in VALID_ARCHS:
-        raise PopfValidationError(f"{ctx}: invalid arch {arch!r} (expected {sorted(VALID_ARCHS)})")
+        raise PopfValidationError(
+            f"{ctx}: invalid arch {arch!r} (expected {sorted(VALID_ARCHS)})"
+        )
 
     match_mode = raw.get("match", "unique")
     if match_mode not in VALID_MATCH_MODES:
@@ -220,7 +230,9 @@ def _parse_rule(rule_name: str, raw: dict[str, Any], file_arch: str, path: Path)
         raise PopfValidationError(f"{ctx}.nop: expected string or list of strings")
 
     aliases_raw = raw.get("option_aliases", [])
-    if not isinstance(aliases_raw, list) or not all(isinstance(x, str) for x in aliases_raw):
+    if not isinstance(aliases_raw, list) or not all(
+        isinstance(x, str) for x in aliases_raw
+    ):
         raise PopfValidationError(f"{ctx}.option_aliases: expected list of strings")
 
     def _str_or_list(key: str) -> tuple[str, ...]:
@@ -275,9 +287,15 @@ def _parse_rule(rule_name: str, raw: dict[str, Any], file_arch: str, path: Path)
         forbid_bytes=forbid_bytes,
         find=raw.get("find"),
         verify_patched=raw.get("verify_patched"),
-        exclude_before=_normalize_list_of_dicts(raw.get("exclude_before"), f"{ctx}.exclude_before"),
-        exclude_after=_normalize_list_of_dicts(raw.get("exclude_after"), f"{ctx}.exclude_after"),
-        exclude_window=_normalize_list_of_dicts(raw.get("exclude_window"), f"{ctx}.exclude_window"),
+        exclude_before=_normalize_list_of_dicts(
+            raw.get("exclude_before"), f"{ctx}.exclude_before"
+        ),
+        exclude_after=_normalize_list_of_dicts(
+            raw.get("exclude_after"), f"{ctx}.exclude_after"
+        ),
+        exclude_window=_normalize_list_of_dicts(
+            raw.get("exclude_window"), f"{ctx}.exclude_window"
+        ),
         require_after=raw.get("require_after"),
         follow_rel32=raw.get("follow_rel32"),
         anchor=anchor,
@@ -287,7 +305,9 @@ def _parse_rule(rule_name: str, raw: dict[str, Any], file_arch: str, path: Path)
         nop=nop_list,
         bit_and=_normalize_list_of_dicts(raw.get("bit_and"), f"{ctx}.bit_and"),
         bit_or=_normalize_list_of_dicts(raw.get("bit_or"), f"{ctx}.bit_or"),
-        strip_reloc=_normalize_list_of_dicts(raw.get("strip_reloc"), f"{ctx}.strip_reloc"),
+        strip_reloc=_normalize_list_of_dicts(
+            raw.get("strip_reloc"), f"{ctx}.strip_reloc"
+        ),
         stub=raw.get("stub"),
         cave=raw.get("cave"),
         detour=raw.get("detour"),
@@ -310,7 +330,9 @@ def load_popf(path: str | Path) -> PopfSpec:
 
     unknown_top = set(raw.keys()) - _ALLOWED_TOP_KEYS
     if unknown_top:
-        raise PopfValidationError(f"{p.name}: unknown top-level key(s): {sorted(unknown_top)}")
+        raise PopfValidationError(
+            f"{p.name}: unknown top-level key(s): {sorted(unknown_top)}"
+        )
 
     ver = raw.get("popf_version")
     if ver != SUPPORTED_POPF_VERSION:
@@ -328,12 +350,18 @@ def load_popf(path: str | Path) -> PopfSpec:
         raise PopfValidationError(f"{p.name}: invalid arch {arch!r}")
 
     targets = raw.get("targets", [])
-    if not isinstance(targets, list) or not all(isinstance(t, str) and t.strip() for t in targets):
-        raise PopfValidationError(f"{p.name}: 'targets' must be a list of non-empty path strings")
+    if not isinstance(targets, list) or not all(
+        isinstance(t, str) and t.strip() for t in targets
+    ):
+        raise PopfValidationError(
+            f"{p.name}: 'targets' must be a list of non-empty path strings"
+        )
 
     patch_table = raw.get("patch")
     if not isinstance(patch_table, dict) or not patch_table:
-        raise PopfValidationError(f"{p.name}: must define at least one [patch.<name>] section")
+        raise PopfValidationError(
+            f"{p.name}: must define at least one [patch.<name>] section"
+        )
 
     rules = tuple(
         _parse_rule(rname, rbody, arch, p) for rname, rbody in patch_table.items()

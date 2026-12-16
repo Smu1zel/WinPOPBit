@@ -80,10 +80,18 @@ def _bind_api(dll):
     dll.PathCchRemoveExtension.argtypes = [ctypes.c_wchar_p, ctypes.c_size_t]
     dll.PathCchRemoveExtension.restype = ctypes.c_long
 
-    dll.PathCchAddExtension.argtypes = [ctypes.c_wchar_p, ctypes.c_size_t, ctypes.c_wchar_p]
+    dll.PathCchAddExtension.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_size_t,
+        ctypes.c_wchar_p,
+    ]
     dll.PathCchAddExtension.restype = ctypes.c_long
 
-    dll.PathCchRenameExtension.argtypes = [ctypes.c_wchar_p, ctypes.c_size_t, ctypes.c_wchar_p]
+    dll.PathCchRenameExtension.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_size_t,
+        ctypes.c_wchar_p,
+    ]
     dll.PathCchRenameExtension.restype = ctypes.c_long
     return dll
 
@@ -185,7 +193,9 @@ class TestWin7PathShim(unittest.TestCase):
                 shim_res = self._call_combine(self.shim, base, more, flags)
                 if self.native:
                     native_res = self._call_combine(self.native, base, more, flags)
-                    self.assertEqual(shim_res, native_res, f"Mismatch for {(base, more, flags)!r}")
+                    self.assertEqual(
+                        shim_res, native_res, f"Mismatch for {(base, more, flags)!r}"
+                    )
 
     def test_combine_ex_aliasing_and_buffer_errors(self):
         # Output aliases input
@@ -233,7 +243,12 @@ class TestWin7PathShim(unittest.TestCase):
             self.assertEqual((hr2, out2), (nhr2, nout2))
 
     def test_remove_filespec_and_slashes(self):
-        for path in ("C:\\a\\b\\c.txt", "C:\\a\\b\\", "C:\\", "\\\\server\\share\\file"):
+        for path in (
+            "C:\\a\\b\\c.txt",
+            "C:\\a\\b\\",
+            "C:\\",
+            "\\\\server\\share\\file",
+        ):
             with self.subTest(path=path):
                 b1 = ctypes.create_unicode_buffer(path, 260)
                 hr1 = self.shim.PathCchRemoveFileSpec(b1, 260)

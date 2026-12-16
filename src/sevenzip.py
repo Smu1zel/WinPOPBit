@@ -70,7 +70,9 @@ def download_7zip(target_dir: str) -> str:
     installer = os.path.join(temp_dir, _installer_name())
 
     print("[*] 7-Zip (7z.exe) not found locally.")
-    print(f"[*] Downloading official 7-Zip {SEVENZIP_VERSION[:2]}.{SEVENZIP_VERSION[2:]} from 7-zip.org (~2 MB)...")
+    print(
+        f"[*] Downloading official 7-Zip {SEVENZIP_VERSION[:2]}.{SEVENZIP_VERSION[2:]} from 7-zip.org (~2 MB)..."
+    )
 
     try:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -136,7 +138,9 @@ def find_7zip(custom_path: str = None) -> str:
             found = p
             break
         if p == custom_path and os.path.exists(p):
-            print(f"[-] Warning: Custom 7-Zip at '{p}' could not be run or lacks ISO support.")
+            print(
+                f"[-] Warning: Custom 7-Zip at '{p}' could not be run or lacks ISO support."
+            )
 
     if not found:
         found = download_7zip(tools_dir)
@@ -149,9 +153,19 @@ def extract_iso(iso_path: str, dest_dir: str):
     """Extracts the full contents of an ISO image into dest_dir using 7-Zip."""
     bin_path = find_7zip()
     if not bin_path:
-        raise RuntimeError("7z.exe not found and could not be downloaded. Specify --7z-path.")
+        raise RuntimeError(
+            "7z.exe not found and could not be downloaded. Specify --7z-path."
+        )
     os.makedirs(dest_dir, exist_ok=True)
     subprocess.run(
-        [bin_path, "x", os.path.abspath(iso_path), f"-o{dest_dir}", "-y", "-bso0", "-bsp1"],
+        [
+            bin_path,
+            "x",
+            os.path.abspath(iso_path),
+            f"-o{dest_dir}",
+            "-y",
+            "-bso0",
+            "-bsp1",
+        ],
         check=True,
     )

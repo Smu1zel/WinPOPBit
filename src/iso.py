@@ -168,8 +168,12 @@ def apply_iso_profile(iso_files_dir: str, profile: Profile, blobs_dir: str):
     if not profile:
         return
 
-    iso_applies = [a for a in profile.applies if a.enabled and a.scope in ("iso", "both")]
-    iso_replaces = [r for r in profile.replaces if r.enabled and r.scope in ("iso", "both")]
+    iso_applies = [
+        a for a in profile.applies if a.enabled and a.scope in ("iso", "both")
+    ]
+    iso_replaces = [
+        r for r in profile.replaces if r.enabled and r.scope in ("iso", "both")
+    ]
     if not iso_applies and not iso_replaces:
         return
 
@@ -182,7 +186,9 @@ def apply_iso_profile(iso_files_dir: str, profile: Profile, blobs_dir: str):
 
     for entry in iso_applies:
         if entry.patch not in PATCHER_REGISTRY:
-            print(f"  [-] Error: Unregistered patch '{entry.patch}' for ISO entry '{entry.id}'.")
+            print(
+                f"  [-] Error: Unregistered patch '{entry.patch}' for ISO entry '{entry.id}'."
+            )
             continue
         for target in entry.targets:
             rel_target = target.replace("/", os.sep).lstrip("\\/")
@@ -214,10 +220,14 @@ def apply_iso_profile(iso_files_dir: str, profile: Profile, blobs_dir: str):
             names = ", ".join(s.id for s, _ in popf_batch)
             print(f"  [+] Applying [{names}] to ISO file {rel_disp}...")
             if not apply_popf_batch_to_file(full_path, full_path, popf_batch):
-                raise RuntimeError(f"Patch batch [{names}] failed on ISO file '{rel_disp}'.")
+                raise RuntimeError(
+                    f"Patch batch [{names}] failed on ISO file '{rel_disp}'."
+                )
 
         for entry_id, patch_name, handler, opts in custom_items:
-            print(f"  [+] Executing custom patcher '{patch_name}' on ISO file '{entry_id}' at {rel_disp}...")
+            print(
+                f"  [+] Executing custom patcher '{patch_name}' on ISO file '{entry_id}' at {rel_disp}..."
+            )
             if not handler(full_path, full_path, **opts):
                 raise RuntimeError(
                     f"Patch handler '{patch_name}' failed on ISO file '{entry_id}' ({rel_disp})."
@@ -236,7 +246,9 @@ def apply_iso_profile(iso_files_dir: str, profile: Profile, blobs_dir: str):
             if not os.path.exists(full_path):
                 print(f"  [-] ISO target '{target}' does not exist in media. Skipping.")
                 continue
-            print(f"  [+] Replacing ISO file '{entry.id}' with {entry.file} -> {target}...")
+            print(
+                f"  [+] Replacing ISO file '{entry.id}' with {entry.file} -> {target}..."
+            )
             clear_readonly(full_path)
             take_ownership_and_grant(full_path)
             shutil.copy2(replacement_path, full_path)
@@ -267,10 +279,10 @@ def modify_bcd_stores(iso_files_dir: str, bcd_commands: list = None):
 
 def _format_bytes(num_bytes: int) -> str:
     """Formats a byte count into a human-readable GB/MB string."""
-    gb = num_bytes / (1024 ** 3)
+    gb = num_bytes / (1024**3)
     if gb >= 1.0:
         return f"{gb:.2f} GB"
-    mb = num_bytes / (1024 ** 2)
+    mb = num_bytes / (1024**2)
     return f"{mb:.2f} MB"
 
 
@@ -436,7 +448,10 @@ def extract_eltorito_boot_images(iso_path: str, out_dir: str) -> tuple:
                     tot16 = struct.unpack_from("<H", img_bytes, 19)[0]
                     tot32 = struct.unpack_from("<I", img_bytes, 32)[0]
                     tot = tot16 or tot32
-                    if bps in (512, 1024, 2048, 4096) and 0 < tot * bps <= 64 * 1024 * 1024:
+                    if (
+                        bps in (512, 1024, 2048, 4096)
+                        and 0 < tot * bps <= 64 * 1024 * 1024
+                    ):
                         f.seek(load_lba * SECTOR)
                         img_bytes = f.read(tot * bps)
 
@@ -449,7 +464,9 @@ def extract_eltorito_boot_images(iso_path: str, out_dir: str) -> tuple:
                     with open(uefi_out, "wb") as out_f:
                         out_f.write(img_bytes)
     except Exception as e:
-        print(f"[-] Warning: Failed to parse El Torito boot catalog from {iso_path}: {e}")
+        print(
+            f"[-] Warning: Failed to parse El Torito boot catalog from {iso_path}: {e}"
+        )
 
     return (bios_out, uefi_out)
 
@@ -517,7 +534,11 @@ def build_iso(
     os.makedirs(work_dir, exist_ok=True)
 
     # Clean up any lingering staging folders and registry handles from previous runs
-    for hive_key in ("HKLM\\POP42_Offline_SYSTEM", "HKLM\\POP42_Offline_SOFTWARE", "HKLM\\POP42_OfflineSystem"):
+    for hive_key in (
+        "HKLM\\POP42_Offline_SYSTEM",
+        "HKLM\\POP42_Offline_SOFTWARE",
+        "HKLM\\POP42_OfflineSystem",
+    ):
         subprocess.run(
             ["reg.exe", "unload", hive_key],
             stdout=subprocess.DEVNULL,
@@ -805,7 +826,9 @@ def build_iso(
         os.rmdir(work_dir)  # only succeeds if nothing else is left inside
     except OSError:
         if os.path.exists(work_dir):
-            print(f"[*] Left {work_dir} in place because it still contains other files.")
+            print(
+                f"[*] Left {work_dir} in place because it still contains other files."
+            )
 
     print("\n" + "=" * 70)
     print("SUCCESS: Patched ISO built successfully!")
@@ -820,4 +843,3 @@ def build_iso(
         except Exception:
             input()  # no console attached (e.g. redirected input): fall back to Enter
         print()
-

@@ -97,8 +97,12 @@ class WimMountSession:
         from `profile`. Multiple `.popf` specs targeting the same binary (or hardlinked
         inode) are batched into a single PE load / write / checksum pass.
         """
-        wim_applies = [a for a in profile.applies if a.enabled and a.scope in ("wim", "both")]
-        wim_replaces = [r for r in profile.replaces if r.enabled and r.scope in ("wim", "both")]
+        wim_applies = [
+            a for a in profile.applies if a.enabled and a.scope in ("wim", "both")
+        ]
+        wim_replaces = [
+            r for r in profile.replaces if r.enabled and r.scope in ("wim", "both")
+        ]
 
         all_targets: list[str] = []
         for entry in wim_applies:
@@ -116,7 +120,9 @@ class WimMountSession:
         for entry in wim_applies:
             handler = PATCHER_REGISTRY.get(entry.patch)
             if handler is None:
-                print(f"  [-] Error: Unregistered patch '{entry.patch}' for '{entry.id}'.")
+                print(
+                    f"  [-] Error: Unregistered patch '{entry.patch}' for '{entry.id}'."
+                )
                 continue
 
             for target in entry.targets:
@@ -165,7 +171,9 @@ class WimMountSession:
                     raise RuntimeError(f"Patch batch [{names}] failed on '{rel_disp}'.")
 
             for entry_id, patch_name, handler, opts in custom_items:
-                print(f"  [+] Executing custom patcher '{patch_name}' on '{entry_id}' at {rel_disp}...")
+                print(
+                    f"  [+] Executing custom patcher '{patch_name}' on '{entry_id}' at {rel_disp}..."
+                )
                 if not handler(full_path, full_path, **opts):
                     raise RuntimeError(
                         f"Patch handler '{patch_name}' failed on '{entry_id}' ({rel_disp})."
@@ -182,7 +190,9 @@ class WimMountSession:
             for target in entry.targets:
                 full_path = os.path.join(self.mount_dir, _wim_rel(target))
                 if os.path.exists(full_path):
-                    print(f"  [+] Replacing '{entry.id}' with {entry.file} -> {target}...")
+                    print(
+                        f"  [+] Replacing '{entry.id}' with {entry.file} -> {target}..."
+                    )
                     take_ownership_and_grant(full_path)
                     shutil.copy2(replacement_path, full_path)
                 else:
@@ -253,7 +263,9 @@ class WimMountSession:
             try:
                 for entry in entries:
                     label = entry.description or entry.id
-                    print(f"  [+] Applying offline registry tweak ({hive_name}): {label}...")
+                    print(
+                        f"  [+] Applying offline registry tweak ({hive_name}): {label}..."
+                    )
                     prefixes = entry.controlsets if entry.controlsets else ("",)
                     for prefix in prefixes:
                         for subkey in entry.keys:
@@ -295,7 +307,14 @@ class WimMountSession:
                                 )
                             for val_name in entry.delete:
                                 subprocess.run(
-                                    ["reg.exe", "delete", full_key, "/v", val_name, "/f"],
+                                    [
+                                        "reg.exe",
+                                        "delete",
+                                        full_key,
+                                        "/v",
+                                        val_name,
+                                        "/f",
+                                    ],
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL,
                                 )
