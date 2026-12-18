@@ -88,6 +88,37 @@ class TestPrefetchw(unittest.TestCase):
             status, _ = legacy_cpu.patch_cx16_emulation(img, {}, {}, {})
             self.assertEqual(status, "already_patched")
 
+    def test_ssse3_sse41_stub_redirect_and_idempotency(self):
+        text = bytearray(b"\x90" * 0x200)
+        # A tiny synthetic stub containing the same 44 33 22 11 end-jump
+        # placeholder used by the real 27H2 blob.
+        text[0x100:0x105] = bytes.fromhex("e944332211")
+        stub_blob = bytes.fromhex("e944332211")
+        params = {
+            "stub_blob": " ".join(f"{b:02X}" for b in stub_blob),
+            "build": 0,
+            "sites": [
+                {
+                    "stub": 0x1100,
+                    "size": 5,
+                    "site": 0x1000,
+                    "site_size": 10,
+                }
+            ],
+        }
+        with PEImage(_make_x64_pe_with_text(bytes(text)), fast_load=True) as img:
+            status, _message = legacy_cpu.apply_ssse3_sse41_27h2_op(img, params, {})
+            self.assertEqual(status, "patched")
+            self.assertEqual(img.data[0x200], 0xE9)
+            rel = struct.unpack_from("<i", img.data, 0x201)[0]
+            self.assertEqual(0x1000 + 5 + rel, 0x1100)
+            self.assertEqual(img.data[0x205:0x20A], b"\x90" * 5)
+            # The stub's own jmp rel32 now returns to site + 10.
+            rel_back = struct.unpack_from("<i", img.data, 0x301)[0]
+            self.assertEqual(0x1100 + 5 + rel_back, 0x100A)
+            status, _message = legacy_cpu.apply_ssse3_sse41_27h2_op(img, params, {})
+            self.assertEqual(status, "already_patched")
+
 
 if __name__ == "__main__":
     unittest.main()

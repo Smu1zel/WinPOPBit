@@ -14,9 +14,12 @@ from typing import Any
 from .fixups import apply_cave_fixups
 from .pattern import parse_byte_block
 from .pe_image import IMAGE_SCN_MEM_EXECUTE, PEImage, align_up
+from . import legacy_native
 
 IMAGE_SCN_MEM_WRITE = 0x80000000
 CX16_MAGIC = b"WINPOPBIT_CX16!"
+LEGACY24_MAGIC = b"WINPOPBIT_L24!"
+TIMER_MODES = ("hpet", "apic", "apic-nohlt", "8254", "none")
 
 BUGCHECK_5D = b"\xb9\x5d\x00\x00\x00"
 
@@ -877,6 +880,12 @@ def patch_cx16_emulation(
 ) -> tuple[str, str]:
     if CX16_MAGIC in img.data:
         return ("already_patched", "CMPXCHG16B emulation cave is already installed.")
+    if LEGACY24_MAGIC in img.data:
+        return (
+            "error",
+            "This kernel already has the ntoskrnl.legacy_24h2 bundle; do not "
+            "combine ntoskrnl.cx16 with ntoskrnl.legacy_24h2.",
+        )
 
     for key in ("shim_payload", "shim_exports", "tramp_payload", "lahf_payload"):
         if key not in params:
@@ -991,3 +1000,238 @@ def patch_cx16_emulation(
         f"skipped {skipped_sites}; #UD hook={'yes' if hooked else 'no'}."
     )
     return ("patched", msg)
+
+
+# ---------------------------------------------------------------------------
+# Timer / 8254 PIT patches and the 24H2..26H2 legacy CPU bundle
+# ---------------------------------------------------------------------------
+def apply_timer_patches_op(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    mode = str(options.get("timer", params.get("default_timer", "hpet")))
+    mode = mode.strip().lower().replace("_", "-")
+    if mode not in TIMER_MODES:
+        return ("error", f"Unknown timer mode '{mode}'.")
+    if mode == "none":
+        return ("skipped", "Timer patches disabled (timer=none).")
+    if mode == "8254" and legacy_native.TIMER_8254_MAGIC in img.data:
+        return ("already_patched", "8254 PIT restoration marker already present.")
+
+    pe = legacy_native.PEImage(img.data)
+    try:
+        notes = legacy_native.apply_timer_patches(pe, mode)
+    except Exception as exc:  # noqa: BLE001 - surfaced as an op error
+        return ("error", f"Timer patch failed: {exc}")
+
+    changed = [n for n in notes if "[WARN]" not in n]
+    if changed:
+        return ("patched", "; ".join(notes))
+    if notes:
+        return ("not_found", "; ".join(notes))
+    return ("not_found", "No timer patch was applied.")
+
+
+def apply_legacy_24h2_op(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    if LEGACY24_MAGIC in img.data:
+        return (
+            "already_patched",
+            "The Windows 11 24H2..26H2 legacy CPU bundle is already installed.",
+        )
+    if CX16_MAGIC in img.data:
+        return (
+            "error",
+            "This kernel already has the ntoskrnl.cx16 emulation shim; do not "
+            "combine ntoskrnl.cx16 with ntoskrnl.legacy_24h2.",
+        )
+
+    required = ("shim_payload", "ud24_payload", "popcnt_core_payload")
+    missing = [key for key in required if key not in params]
+    if missing:
+        return ("error", "legacy_24h2 op missing payload(s): " + ", ".join(missing))
+    try:
+        shim = parse_byte_block(params["shim_payload"])
+        ud24 = parse_byte_block(params["ud24_payload"])
+        popcnt_core = parse_byte_block(params["popcnt_core_payload"])
+    except Exception as exc:  # noqa: BLE001
+        return ("error", f"legacy_24h2 payload parse failed: {exc}")
+    if not shim or not ud24 or not popcnt_core:
+        return ("error", "legacy_24h2 payloads must be non-empty.")
+
+    pe = legacy_native.PEImage(img.data)
+    build = legacy_native.get_pe_build_number(pe)
+    enable_27h2 = _opt_bool(options, "enable_27h2", False)
+    if build and build < 26100:
+        return (
+            "skipped",
+            f"Build {build} is not a Windows 11 24H2..26H2 kernel; use "
+            "ntoskrnl.cx16 for the older builds.",
+        )
+    if build >= 27000 and not enable_27h2:
+        return (
+            "error",
+            f"Build {build} is newer than 26H2; pass -O enable_27h2=true to "
+            "apply the dynamic 27H2 legacy layer explicitly.",
+        )
+
+    pop_sites = legacy_native.scan_ring0_popcnt64(pe)
+    if not pop_sites:
+        return (
+            "not_found",
+            "No Ring 0 64-bit POPCNT sites were found; not a 24H2..26H2 kernel "
+            "(or an unexpected build).",
+        )
+
+    raw_missing = options.get("missing")
+    if raw_missing is None:
+        feats = {"cx16", "lahf", "popcnt"}
+    else:
+        feats = {x.strip().lower() for x in str(raw_missing).split(",") if x.strip()}
+    cfg = {
+        "cx16": "cx16" in feats,
+        "lahf": ("lahf" in feats or "lahf_lm" in feats),
+        # The verified .popf PREFETCHW rule handles this separately; the old
+        # monolithic patcher's heuristic scan must not be used here.
+        "prefetchw": False,
+        "popcnt": ("popcnt" in feats or "sse4.2" in feats),
+    }
+    if not (cfg["cx16"] or cfg["lahf"] or cfg["popcnt"]):
+        return (
+            "skipped",
+            "No legacy 24H2 CPU feature selected (prefetchw is covered by the "
+            "separate verified rule).",
+        )
+
+    timer = str(options.get("timer", "hpet")).strip().lower().replace("_", "-")
+    if timer not in TIMER_MODES:
+        return ("error", f"Unknown timer mode '{timer}'.")
+    handler = _opt_int(options, "handler_rva")
+    if handler is None:
+        handler = _opt_int(options, "ud_rva")
+
+    # Put the staleness marker after the recovered 24H2 #UD handler.  It is
+    # never executed (the handler ends in a jump) and is present in the image
+    # whenever any of cx16/lahf/popcnt was enabled.
+    legacy_native.set_runtime_blobs(shim, ud24 + LEGACY24_MAGIC, popcnt_core)
+    try:
+        res = legacy_native.patch_24h2_26h2_kernel(
+            pe, pop_sites, timer, handler, cfg
+        )
+    except Exception as exc:  # noqa: BLE001
+        return ("error", f"Legacy 24H2 patch failed: {exc}")
+    if LEGACY24_MAGIC not in img.data:
+        return ("error", "Legacy 24H2 patch did not install its marker.")
+
+    notes = res.get("extra", [])
+    msg = (
+        f"Win11 24H2..26H2 legacy CPU bundle: {res.get('cx_patched', 0)} CX16 "
+        f"site(s), {len(pop_sites)} POPCNT site(s), UD handler at "
+        f"0x{res.get('ud_rva', 0):X}, #UD target 0x{res.get('ki_ud_rva', 0):X}"
+    )
+    if notes:
+        msg += "; " + "; ".join(notes)
+    return ("patched", msg)
+
+
+def apply_ssse3_sse41_27h2_op(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Install the recovered Windows 11 27H2 build 29712 SSSE3/SSE4.1 stubs."""
+    if "stub_blob" not in params or "sites" not in params:
+        return ("error", "ssse3_sse41_27h2 op requires stub_blob and sites params.")
+    try:
+        blob = parse_byte_block(params["stub_blob"])
+        sites = list(params["sites"])
+        expected_build = int(params.get("build", 29712))
+    except Exception as exc:  # noqa: BLE001
+        return ("error", f"ssse3_sse41_27h2 params parse failed: {exc}")
+
+    build = legacy_native.get_pe_build_number(legacy_native.PEImage(img.data))
+    if expected_build and build and build != expected_build:
+        return (
+            "skipped",
+            f"SSSE3/SSE4.1 stubs are build-specific to {expected_build}; "
+            f"this kernel reports build {build}.",
+        )
+
+    secs = _sections(img)
+    blob_cursor = 0
+    patched = 0
+    already = 0
+    for index, site in enumerate(sites):
+        try:
+            stub_rva = int(site["stub"])
+            stub_size = int(site["size"])
+            site_rva = int(site["site"])
+            site_size = int(site["site_size"])
+        except Exception as exc:  # noqa: BLE001
+            return ("error", f"ssse3_sse41_27h2 site {index} is malformed: {exc}")
+        if stub_size <= 0 or site_size < 5:
+            return ("error", f"ssse3_sse41_27h2 site {index} has invalid sizes.")
+        if blob_cursor + stub_size > len(blob):
+            return ("error", "ssse3_sse41_27h2 stub_blob is too short for sites.")
+        stub = bytearray(blob[blob_cursor : blob_cursor + stub_size])
+        blob_cursor += stub_size
+
+        ph = stub.find(b"\x44\x33\x22\x11")
+        if ph < 0 or stub.find(b"\x44\x33\x22\x11", ph + 1) != -1:
+            return (
+                "error",
+                f"ssse3_sse41_27h2 stub {index} must contain exactly one rel32 placeholder.",
+            )
+
+        stub_off = _rva_to_off(secs, stub_rva)
+        site_off = _rva_to_off(secs, site_rva)
+        stub_sec = _section_for_rva(secs, stub_rva)
+        site_sec = _section_for_rva(secs, site_rva)
+        if stub_off is None or site_off is None or stub_sec is None or site_sec is None:
+            return (
+                "error",
+                f"ssse3_sse41_27h2 site {index} RVA is not mapped: stub "
+                f"0x{stub_rva:X}, site 0x{site_rva:X}.",
+            )
+        if not (stub_sec["chars"] & IMAGE_SCN_MEM_EXECUTE) or not (
+            site_sec["chars"] & IMAGE_SCN_MEM_EXECUTE
+        ):
+            return (
+                "error",
+                f"ssse3_sse41_27h2 site {index} is not in an executable section.",
+            )
+
+        # Already redirected?  (The jump target must be our stub exactly.)
+        if img.data[site_off] == 0xE9:
+            rel = struct.unpack_from("<i", img.data, site_off + 1)[0]
+            if (site_rva + 5 + rel) & 0xFFFFFFFF == stub_rva:
+                already += 1
+                continue
+
+        # The stub ends in `jmp rel32`; return to the byte immediately after
+        # the original instruction at the site.
+        struct.pack_into("<i", stub, ph, (site_rva + site_size) - (stub_rva + stub_size))
+        img.data[stub_off : stub_off + stub_size] = stub
+
+        rel_site = stub_rva - (site_rva + 5)
+        img.data[site_off] = 0xE9
+        struct.pack_into("<i", img.data, site_off + 1, rel_site)
+        for k in range(5, site_size):
+            img.data[site_off + k] = 0x90
+        patched += 1
+
+    if blob_cursor != len(blob):
+        return (
+            "error",
+            f"ssse3_sse41_27h2 stub_blob has {len(blob) - blob_cursor} unused bytes.",
+        )
+    if patched == 0 and already:
+        return (
+            "already_patched",
+            f"SSSE3/SSE4.1 29712 stubs: {already} site(s) already redirected.",
+        )
+    if patched:
+        return (
+            "patched",
+            f"SSSE3/SSE4.1 29712 stubs: {patched} site(s) patched, "
+            f"{already} already patched.",
+        )
+    return ("not_found", "SSSE3/SSE4.1 29712: no site was patched.")

@@ -74,6 +74,9 @@ class TestPopfAsm(unittest.TestCase):
             "winload_prefetchw",
             "kernel_legacy_cpu",
             "kernel_cx16",
+            "kernel_timer",
+            "kernel_legacy_24h2",
+            "kernel_ssse3_sse41_27h2",
         }
         missing = expected - set(PATCHER_REGISTRY.keys())
         self.assertEqual(missing, set())

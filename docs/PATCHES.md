@@ -840,6 +840,52 @@ including the original failure-path RDX:RAX reload and uses a re-entrant
 per-CPU spinlock.  A fresh executable cave (or a .text tail cave when large
 enough) is allocated automatically; no hardcoded RVAs or blob paths are needed.
 
+#### `ntoskrnl.legacy_24h2` (legacy alias: `kernel_legacy_24h2`) — Windows 11 24H2..26H2 — Legacy CPU Compatibility Bundle
+
+- **File:** [`patches/ntoskrnl/legacy_24h2.popf`](../patches/ntoskrnl/legacy_24h2.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** POPCNT emulation, the 24H2 generic #UD handler, KiCpuFeatureTable/0x5D gates, and optional timer/8254 fixes for pre-2006 CPUs.
+
+##### `prefetchw` — Verified PREFETCHW neutralisation (`option: patch_prefetchw`, default `true`)
+
+
+Uses the verified instruction-boundary rule instead of the old legacy patcher's naive byte scan.
+
+##### `legacy_cpu_features` — Non-CX16 legacy CPU feature bypasses (`option: patch_cpu_features`, default `true`)
+
+
+Delegates to legacy_cpu.popf (XSAVE/CET/KVA-shadow/RDRAND).
+
+##### `legacy_24h2` — Install the Win11 24H2..26H2 legacy CPU bundle (POPCNT + #UD handler) (`option: patch_legacy_24h2`, default `true`)
+
+- **Applies:** Windows 11 24H2 / 25H2 / 26H2 x64 on pre-2006 CPUs (Pentium 4/Pentium D, early Socket 754/939 Athlon 64)
+
+This is the optional all-in-one path recovered from the original
+ntoskrnl_legacy_patcher.exe, for the Germanium branch kernels (24H2..26H2):
+
+  * dynamic 64-bit Ring 0 POPCNT -> software SWAR core + per-addressing-form
+    thunks (43 thunks for the 114 POPCNT sites on build 26300);
+  * 24H2 generic #UD handler covering CMPXCHG16B, PREFETCHW, LAHF/SAHF and
+    16/32/64-bit POPCNT;
+  * CX16 shim with the two extra 24H2 thunks;
+  * clears the CX16 / SSE4.2 / LAHF_LM Required bits in KiCpuFeatureTable,
+    NOPs the related 0x5D CPUID gates, early CET wrmsr, and the Phase 0 0x3E
+    check;
+  * optional timer workarounds via `-O timer=hpet|apic|apic-nohlt|8254|none`
+    (default hpet; use `-O timer=8254` to restore the PC/AT PIT).
+
+Select features with `-O missing=cx16,lahf,popcnt` (default all three).
+The PREFETCHW byte scan is deliberately disabled here and the verified
+ntoskrnl.prefetchw rule is included instead.
+
+Do NOT combine this spec with `ntoskrnl.cx16`: both install a CX16 shim and a
+#UD handler.  Use ntoskrnl.legacy_24h2 for 24H2..26H2 when POPCNT support is
+needed; use ntoskrnl.cx16 for older builds.
+
+27H2 builds are only attempted with `-O enable_27h2=true` and are not covered
+by the build-specific SSSE3/SSE4.1 static artifact.
+
 #### `ntoskrnl.legacy_cpu` (legacy alias: `kernel_legacy_cpu`) — Windows NT Kernel — Legacy CPU Feature Bypasses
 
 - **File:** [`patches/ntoskrnl/legacy_cpu.popf`](../patches/ntoskrnl/legacy_cpu.popf)
@@ -870,6 +916,33 @@ Individual groups can be disabled with -O patch_xsave=false,
 and -O patch_rdrand=false.  Requires the matching public PDB for the symbol
 RVAs and Capstone for the CET instruction-boundary checks.
 
+#### `ntoskrnl.legacy_timer` (legacy alias: `kernel_timer`) — Windows 11 24H2..26H2 — Legacy Timer & 8254 PIT Restoration
+
+- **File:** [`patches/ntoskrnl/legacy_timer.popf`](../patches/ntoskrnl/legacy_timer.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Restores the PC/AT 8254 PIT timer or applies HPET/APIC/no-HLT timer workarounds for old chipsets.
+
+##### `timer_patches` — Apply the selected legacy timer / chipset workaround (`option: patch_timer`, default `true`)
+
+- **Applies:** Windows 11 24H2..26H2 x64 (27H2 timer layer also covered)
+
+This is the timer companion of the legacy CPU patcher.  Select the mode with
+`-O timer=...`:
+
+  * 8254        (default for this spec) restore the PC/AT 8254 PIT as the
+                timer source: hook HalpHvWatchdogDiscover, replace the
+                timer callbacks with a Mode-2 rate-generator arm stub, and
+                skip the faulty nForce MADT IRQ0->GSI2 override.
+  * hpet        un-blacklist NVIDIA nForce HPET in HalpHpetDiscover.
+  * apic        force HalpApicTimerIsInvariant to return TRUE.
+  * apic-nohlt  same as apic, and also turn the idle HLT paths into NOPs.
+  * none        skip all timer patches.
+
+The 8254 path writes descriptor bytes to .data and a non-paged executable
+trampoline into an existing cave (or adds a fresh non-paged section).  Only
+use 8254 on machines that actually lack a usable HPET / invariant APIC timer.
+
 #### `ntoskrnl.prefetchw` (legacy alias: `kernel_prefetchw`) — Windows NT Kernel — Neutralise PREFETCHW
 
 - **File:** [`patches/ntoskrnl/prefetchw.popf`](../patches/ntoskrnl/prefetchw.popf)
@@ -893,6 +966,33 @@ booting.  This rule therefore verifies candidates against an x64
 instruction-boundary map built from the PE entry point, exports, .pdata
 functions, and direct control-flow targets (Capstone required).  Use
 `-O verify_prefetchw=false` only to reproduce the old CALL/JMP heuristic.
+
+#### `ntoskrnl.ssse3_sse41_27h2` (legacy alias: `kernel_ssse3_sse41_27h2`) — Windows 11 27H2 (build 29712) — SSSE3/SSE4.1 Emulation
+
+- **File:** [`patches/ntoskrnl/ssse3_sse41_27h2.popf`](../patches/ntoskrnl/ssse3_sse41_27h2.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Replaces 55 SSSE3/SSE4.1 sites in build 29712 ntoskrnl with fixed-address emulation stubs for CPUs that lack those instructions.
+
+##### `ssse3_sse41_27h2` — Install the build-29712 SSSE3/SSE4.1 emulation stubs
+
+- **Applies:** Windows 11 27H2 build 29712 x64 ntoskrnl.exe ONLY (fixed-address artifact)
+
+Windows 11 27H2 (build 29712) contains SSSE3/SSE4.1 instructions that older
+x86-64 CPUs (Athlon 64, Pentium 4/Pentium D) do not implement.  The old
+PR-27H2 work generated 55 position-dependent stubs covering PSHUFB, PALIGNR,
+PMADDUBSW, PTEST, PINSRB, PEXTRD and PBLENDVB.
+
+This is a build-specific artifact: every stub and site address is fixed to
+build 29712.  The generator (build.py) was not committed; the readable stub
+assembly has been made GNU-as compilable in
+patches/asm/ssse3_sse41_27h2_x64.s and its bytes match the old blob
+byte-for-byte.  The operation refuses other builds by reading the PE version
+resource.
+
+The stubs occupy fixed addresses in the kernel image.  Run this spec only on
+an *unpatched* build 29712 ntoskrnl.exe; a different build or an image whose
+slack bytes are already in use must fail the normal verification.
 
 #### `winload.prefetchw` (legacy alias: `winload_prefetchw`) — Windows Boot Loader (x64) — Neutralise PREFETCHW
 

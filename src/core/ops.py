@@ -922,3 +922,27 @@ def op_kernel_cx16_emulation(
     return legacy_cpu.patch_cx16_emulation(
         img, _legacy_symbols(img, options), params, options
     )
+
+
+@register_op("kernel_timer_patches")
+def op_kernel_timer_patches(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Apply legacy 24H2..27H2 timer patches (HPET/APIC/no-HLT/8254 PIT)."""
+    return legacy_cpu.apply_timer_patches_op(img, params, options)
+
+
+@register_op("kernel_legacy_24h2")
+def op_kernel_legacy_24h2(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Apply the recovered 24H2..26H2 legacy CPU bundle (POPCNT/UD24/CX16...)."""
+    return legacy_cpu.apply_legacy_24h2_op(img, params, options)
+
+
+@register_op("kernel_ssse3_sse41_27h2")
+def op_kernel_ssse3_sse41_27h2(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Install the recovered Windows 11 27H2 (29712) SSSE3/SSE4.1 stubs."""
+    return legacy_cpu.apply_ssse3_sse41_27h2_op(img, params, options)

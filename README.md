@@ -87,6 +87,25 @@ For the NX patches:
   by default.  A matching public PDB is downloaded automatically for the
   symbol-derived offsets, and Capstone is required for instruction-boundary
   verification and gate discovery.
+
+  For **Windows 11 24H2..26H2** on these older CPUs (where POPCNT emulation and
+  the 24H2 stack are also needed), use the legacy compatibility bundle instead
+  of `kernel_cx16`:
+  ```bash
+  python winpopbit.py patch kernel_legacy_24h2 -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe -O timer=8254
+  ```
+  It installs the dynamic POPCNT thunks, the 24H2 generic #UD handler, the CX16
+  shim, clears the CX16/SSE4.2/LAHF requirement bits, and applies the optional
+  timer mode (`hpet`, `apic`, `apic-nohlt`, `8254`, or `none`).  Do not combine
+  `kernel_legacy_24h2` with `kernel_cx16`: they are alternative paths.
+  The standalone 24H2 timer workarounds (including PC/AT 8254 PIT restoration)
+  are also available as `kernel_timer` (defaults to `timer=8254`):
+  ```bash
+  python winpopbit.py patch kernel_timer -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe
+  ```
+  The old 27H2 build-29712 SSSE3/SSE4.1 stubs are preserved as the
+  build-specific `kernel_ssse3_sse41_27h2` patch; apply it only to that exact
+  ntoskrnl build.
 > [!NOTE]
 > If `-o` is omitted, the input binary will be modified and overwritten in-place.
 

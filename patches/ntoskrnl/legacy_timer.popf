@@ -1,0 +1,36 @@
+popf_version = 1
+id           = "ntoskrnl.legacy_timer"
+legacy_name  = "kernel_timer"
+title        = "Windows 11 24H2..26H2 — Legacy Timer & 8254 PIT Restoration"
+summary      = "Restores the PC/AT 8254 PIT timer or applies HPET/APIC/no-HLT timer workarounds for old chipsets."
+group        = "Legacy CPU (CMPXCHG16B / PREFETCHW)"
+arch         = "x64"
+targets      = ["Windows/System32/ntoskrnl.exe"]
+
+[patch.timer_patches]
+title    = "Apply the selected legacy timer / chipset workaround"
+option   = "patch_timer"
+enabled  = true
+required = false
+applies  = "Windows 11 24H2..26H2 x64 (27H2 timer layer also covered)"
+why = """
+This is the timer companion of the legacy CPU patcher.  Select the mode with
+`-O timer=...`:
+
+  * 8254        (default for this spec) restore the PC/AT 8254 PIT as the
+                timer source: hook HalpHvWatchdogDiscover, replace the
+                timer callbacks with a Mode-2 rate-generator arm stub, and
+                skip the faulty nForce MADT IRQ0->GSI2 override.
+  * hpet        un-blacklist NVIDIA nForce HPET in HalpHpetDiscover.
+  * apic        force HalpApicTimerIsInvariant to return TRUE.
+  * apic-nohlt  same as apic, and also turn the idle HLT paths into NOPs.
+  * none        skip all timer patches.
+
+The 8254 path writes descriptor bytes to .data and a non-paged executable
+trampoline into an existing cave (or adds a fresh non-paged section).  Only
+use 8254 on machines that actually lack a usable HPET / invariant APIC timer.
+"""
+op = "kernel_timer_patches"
+
+[patch.timer_patches.params]
+default_timer = "8254"
