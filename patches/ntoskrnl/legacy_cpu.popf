@@ -1,0 +1,36 @@
+popf_version = 1
+id           = "ntoskrnl.legacy_cpu"
+legacy_name  = "kernel_legacy_cpu"
+title        = "Windows NT Kernel — Legacy CPU Feature Bypasses"
+summary      = "Disables XSAVE, CET, shadow-stack, KVA-shadow, and RDRAND paths that pre-2006 CPUs cannot execute."
+group        = "Legacy CPU (CMPXCHG16B / PREFETCHW)"
+arch         = "x64"
+targets      = ["Windows/System32/ntoskrnl.exe"]
+
+[patch.legacy_features]
+title    = "Disable XSAVE / CET / shadow-stack / KVA-shadow / RDRAND use"
+option   = "patch_cpu_features"
+enabled  = true
+required = false
+applies  = "Windows 10 / 11 x64 on pre-2006 CPUs (Pentium 4 Prescott, early Athlon 64)"
+why = """
+A Pentium 4 (Prescott) and the first-generation Socket 754 Athlon 64 lack
+CET, XSAVE, RDRAND, CMPXCHG16B, and PREFETCHW.  Windows probes these features
+but some fallback paths still execute instructions or expect state that these
+CPUs do not implement.
+
+Symbol-derived patches:
+  KiInitializeXSave                 -> xor eax, eax; ret
+  KiInitializeKernelShadowStacks    -> xor eax, eax; ret
+  KiIsKvaShadowDisabled             -> mov al, 1; ret
+Instruction-assisted patches:
+  mov ecx, 0x6A2; wrmsr             -> NOP (IA32_S_CET)
+  CET instructions inside the #UD handler -> NOP
+  RDRAND guard (jae over the read)  -> unconditional fallback jump
+
+Individual groups can be disabled with -O patch_xsave=false,
+-O patch_shadow_stacks=false, -O patch_kva_shadow=false, -O patch_cet=false,
+and -O patch_rdrand=false.  Requires the matching public PDB for the symbol
+RVAs and Capstone for the CET instruction-boundary checks.
+"""
+op = "legacy_cpu_features"

@@ -89,8 +89,11 @@ class PEImage:
     and executable code-cave allocation.
     """
 
-    def __init__(self, data: bytearray, *, fast_load: bool = True):
+    def __init__(
+        self, data: bytearray, *, fast_load: bool = True, path: str | None = None
+    ):
         self.data = data
+        self.path = path
         self.pe = pefile.PE(data=bytes(data), fast_load=fast_load)
         self._exports: dict[str, int] | None = None
         self._imports_parsed = not fast_load
@@ -102,7 +105,7 @@ class PEImage:
     @classmethod
     def from_file(cls, path: str, *, fast_load: bool = True) -> PEImage:
         with open(path, "rb") as f:
-            return cls(bytearray(f.read()), fast_load=fast_load)
+            return cls(bytearray(f.read()), fast_load=fast_load, path=path)
 
     def close(self) -> None:
         if self.pe is not None:
@@ -547,6 +550,17 @@ class PEImage:
         if found is not None or not allow_append_section:
             return found
 
+        return self.append_exec_section(needed, section_name=section_name)
+
+    def append_exec_section(
+        self, needed: int, *, section_name: bytes = b".wpop"
+    ) -> tuple[Any, int, int, str] | None:
+        """
+        Appends a fresh, non-pageable executable PE section holding at least
+        `needed` bytes and returns `(None, raw_offset, rva, section_name)`.
+
+        Used when no existing executable section has a large enough tail cave.
+        """
         last_sec = self.pe.sections[-1]
         new_sec_hdr_off = last_sec.get_file_offset() + 40
         if new_sec_hdr_off + 40 > self.pe.OPTIONAL_HEADER.SizeOfHeaders:
