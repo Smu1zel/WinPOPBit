@@ -75,6 +75,7 @@ _GROUP_ORDER = {
     "Windows 11 (SSE4.2)": 10,
     "Windows 10 (NX)": 20,
     "Windows 8 / 8.1": 30,
+    "Legacy CPU (CMPXCHG16B / PREFETCHW)": 35,
     "Shared / Setup": 40,
     "Shared / Diagnostics": 50,
 }

@@ -234,10 +234,10 @@ print(f"[+] Win7 import audit passed: {len(needed_path_syms)} PathCch import(s) 
 
 def check_dependencies(python_exe: str):
     """
-    Ensures nuitka, pefile, and zstandard are installed in the target Python 3.11 environment.
+    Ensures nuitka, pefile, capstone, and zstandard are installed in the target Python 3.11 environment.
     """
     missing = []
-    for pkg in ["nuitka", "pefile", "zstandard"]:
+    for pkg in ["nuitka", "pefile", "capstone", "zstandard"]:
         try:
             subprocess.run(
                 [python_exe, "-c", f"import {pkg}"],
@@ -277,6 +277,7 @@ def build_executable(
         "--onefile",
         "--assume-yes-for-downloads",
         "--include-package=pefile",
+        "--include-package=capstone",
         "--include-package=src",
         f"--output-dir={build_dir}",
         "--remove-output",

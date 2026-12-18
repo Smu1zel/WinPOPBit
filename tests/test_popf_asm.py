@@ -70,6 +70,10 @@ class TestPopfAsm(unittest.TestCase):
             "win11_hwreqchk",
             "early_bugcheck",
             "setupplatform_bcd",
+            "kernel_prefetchw",
+            "winload_prefetchw",
+            "kernel_legacy_cpu",
+            "kernel_cx16",
         }
         missing = expected - set(PATCHER_REGISTRY.keys())
         self.assertEqual(missing, set())

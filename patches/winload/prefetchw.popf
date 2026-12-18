@@ -1,0 +1,31 @@
+popf_version = 1
+id           = "winload.prefetchw"
+legacy_name  = "winload_prefetchw"
+title        = "Windows Boot Loader (x64) — Neutralise PREFETCHW"
+summary      = "Rewrites real PREFETCHW (0F 0D /1) instructions in winload.exe/.efi to length-preserving NOPs."
+group        = "Legacy CPU (CMPXCHG16B / PREFETCHW)"
+arch         = "x64"
+targets      = [
+  "Windows/System32/boot/winload.efi",
+  "Windows/System32/winload.efi",
+  "Windows/System32/boot/winload.exe",
+  "Windows/System32/winload.exe",
+]
+
+[patch.prefetchw]
+title    = "Rewrite PREFETCHW (0F 0D /1) to 0F 1F /0 NOP"
+option   = "patch_prefetchw"
+option_aliases = ["patch_prefetchw_flag"]
+enabled  = true
+required = false
+applies  = "Windows 10 / 11 x64 winload.exe and winload.efi on CPUs without PREFETCHW"
+why = """
+winload.exe and winload.efi execute PREFETCHW before the kernel installs its
+#UD handler.  On CPUs that lack PREFETCHW (Pentium 4 Prescott, early Socket 754
+Athlon 64) this is a silent reset with no bugcheck, dump, or bootlog entry.
+
+This rule uses the same instruction-boundary verification as the ntoskrnl
+variant.  The CALL/JMP-rel32 heuristic is available only via
+`-O verify_prefetchw=false`.
+"""
+op = "prefetchw_scan"

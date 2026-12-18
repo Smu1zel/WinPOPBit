@@ -19,9 +19,9 @@ While this sounds virtually impossible on the surface, the amount of WRMSRs and 
 
 ## Prerequisites
 - Windows 7 or newer
-- If running from source, Python 3.11+ with `pefile`:
+- If running from source, Python 3.11+ with `pefile` and `capstone`:
   ```bash
-  pip install pefile
+  pip install pefile capstone
   ```
 - Windows ADK (Deployment Tools) for `oscdimg.exe`. It will be automatically downloaded if missing.
 - [wimlib](https://wimlib.net) (`wimlib-imagex.exe`) for WIM image editing. It will be automatically downloaded to `tools\wimlib` if missing.
@@ -76,6 +76,17 @@ For the NX patches:
   ```bash
   python winpopbit.py patch hal_nx -i path\to\hal.dll -o path\to\hal_patched.dll
   ```
+* **Legacy CPUs without CMPXCHG16B / LAHF / PREFETCHW (e.g. Pentium 4 Prescott, early Socket 754 Athlon 64):**
+  ```bash
+  python winpopbit.py patch kernel_cx16 -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe
+  python winpopbit.py patch winload -i path\to\winload.efi -o path\to\winload_patched.exe
+  ```
+  `kernel_cx16` clears the CMPXCHG16B/LAHF requirement records, NOPs the relevant
+  KiSetFeatureBits gates, installs the emulation shim, and includes the
+  PREFETCHW/legacy-feature patches.  The `winload` patch neutralises PREFETCHW
+  by default.  A matching public PDB is downloaded automatically for the
+  symbol-derived offsets, and Capstone is required for instruction-boundary
+  verification and gate discovery.
 > [!NOTE]
 > If `-o` is omitted, the input binary will be modified and overwritten in-place.
 
@@ -146,6 +157,7 @@ You can review [Patching and Installing Windows 11 26H2 Walkthrough](GUIDE_WIN11
 
 ## Third-Party Licenses & Notices
 - **pefile**: Licensed under the MIT License (c) 2004-2024 Ero Carrera. See [LICENSE.PEFILE](LICENSE.PEFILE) for details.
+- **Capstone**: Copyright (c) 2013, Nguyen Anh Quynh and contributors. Licensed under the BSD 3-Clause License; used for x86-64 instruction-boundary verification.
 - **Windows Binaries**: Any Windows binary files placed in `blobs\`, or downloaded from the Windows ADK, remain the property and copyright of Microsoft Corporation.
 - This project performs unofficial modifications not supported—nor endorsed—by Microsoft Corporation.
 
