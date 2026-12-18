@@ -15,6 +15,7 @@ from .fixups import apply_cave_fixups
 from .pattern import parse_byte_block
 from .pe_image import IMAGE_SCN_MEM_EXECUTE, PEImage, align_up
 from . import legacy_native
+from . import symbols
 
 IMAGE_SCN_MEM_WRITE = 0x80000000
 CX16_MAGIC = b"WINPOPBIT_CX16!"
@@ -1018,8 +1019,14 @@ def apply_timer_patches_op(
         return ("already_patched", "8254 PIT restoration marker already present.")
 
     pe = legacy_native.PEImage(img.data)
+    syms: dict[str, int] = {}
+    if _opt_bool(options, "use_symbols", True):
+        try:
+            syms = symbols.resolve(img)
+        except Exception:  # noqa: BLE001 - PDB is an optional accelerator
+            syms = {}
     try:
-        notes = legacy_native.apply_timer_patches(pe, mode)
+        notes = legacy_native.apply_timer_patches(pe, mode, syms)
     except Exception as exc:  # noqa: BLE001 - surfaced as an op error
         return ("error", f"Timer patch failed: {exc}")
 
@@ -1046,7 +1053,13 @@ def apply_legacy_24h2_op(
             "combine ntoskrnl.cx16 with ntoskrnl.legacy_24h2.",
         )
 
-    required = ("shim_payload", "ud24_payload", "popcnt_core_payload")
+    required = (
+        "shim_payload",
+        "ud24_payload",
+        "popcnt_core_payload",
+        "sse_cores_payload",
+        "ud27_ext_payload",
+    )
     missing = [key for key in required if key not in params]
     if missing:
         return ("error", "legacy_24h2 op missing payload(s): " + ", ".join(missing))
@@ -1054,9 +1067,11 @@ def apply_legacy_24h2_op(
         shim = parse_byte_block(params["shim_payload"])
         ud24 = parse_byte_block(params["ud24_payload"])
         popcnt_core = parse_byte_block(params["popcnt_core_payload"])
+        sse_cores = parse_byte_block(params["sse_cores_payload"])
+        ud27_ext = parse_byte_block(params["ud27_ext_payload"])
     except Exception as exc:  # noqa: BLE001
         return ("error", f"legacy_24h2 payload parse failed: {exc}")
-    if not shim or not ud24 or not popcnt_core:
+    if not shim or not ud24 or not popcnt_core or not sse_cores or not ud27_ext:
         return ("error", "legacy_24h2 payloads must be non-empty.")
 
     pe = legacy_native.PEImage(img.data)
@@ -1068,11 +1083,11 @@ def apply_legacy_24h2_op(
             f"Build {build} is not a Windows 11 24H2..26H2 kernel; use "
             "ntoskrnl.cx16 for the older builds.",
         )
-    if build >= 27000 and not enable_27h2:
+    if build >= 29529 and not enable_27h2:
         return (
             "error",
-            f"Build {build} is newer than 26H2; pass -O enable_27h2=true to "
-            "apply the dynamic 27H2 legacy layer explicitly.",
+            f"Build {build} is a Win11 27H2+ kernel; pass -O enable_27h2=true "
+            "to apply the dynamic 27H2 legacy layer explicitly.",
         )
 
     pop_sites = legacy_native.scan_ring0_popcnt64(pe)
@@ -1095,8 +1110,16 @@ def apply_legacy_24h2_op(
         # monolithic patcher's heuristic scan must not be used here.
         "prefetchw": False,
         "popcnt": ("popcnt" in feats or "sse4.2" in feats),
+        "ssse3": "ssse3" in feats,
+        "sse41": ("sse4.1" in feats or "sse41" in feats),
     }
-    if not (cfg["cx16"] or cfg["lahf"] or cfg["popcnt"]):
+    if not (
+        cfg["cx16"]
+        or cfg["lahf"]
+        or cfg["popcnt"]
+        or cfg["ssse3"]
+        or cfg["sse41"]
+    ):
         return (
             "skipped",
             "No legacy 24H2 CPU feature selected (prefetchw is covered by the "
@@ -1110,13 +1133,26 @@ def apply_legacy_24h2_op(
     if handler is None:
         handler = _opt_int(options, "ud_rva")
 
+    syms: dict[str, int] = {}
+    if _opt_bool(options, "use_symbols", True):
+        try:
+            syms = symbols.resolve(img)
+        except Exception:  # noqa: BLE001 - PDB is an optional accelerator
+            syms = {}
+
     # Put the staleness marker after the recovered 24H2 #UD handler.  It is
     # never executed (the handler ends in a jump) and is present in the image
     # whenever any of cx16/lahf/popcnt was enabled.
-    legacy_native.set_runtime_blobs(shim, ud24 + LEGACY24_MAGIC, popcnt_core)
+    legacy_native.set_runtime_blobs(
+        shim,
+        ud24 + LEGACY24_MAGIC,
+        popcnt_core,
+        sse_cores + LEGACY24_MAGIC,
+        ud27_ext,
+    )
     try:
         res = legacy_native.patch_24h2_26h2_kernel(
-            pe, pop_sites, timer, handler, cfg
+            pe, pop_sites, timer, handler, cfg, syms
         )
     except Exception as exc:  # noqa: BLE001
         return ("error", f"Legacy 24H2 patch failed: {exc}")

@@ -840,12 +840,12 @@ including the original failure-path RDX:RAX reload and uses a re-entrant
 per-CPU spinlock.  A fresh executable cave (or a .text tail cave when large
 enough) is allocated automatically; no hardcoded RVAs or blob paths are needed.
 
-#### `ntoskrnl.legacy_24h2` (legacy alias: `kernel_legacy_24h2`) — Windows 11 24H2..26H2 — Legacy CPU Compatibility Bundle
+#### `ntoskrnl.legacy_24h2` (legacy alias: `kernel_legacy_24h2`) — Windows 11 24H2..27H2 — Legacy CPU Compatibility Bundle
 
 - **File:** [`patches/ntoskrnl/legacy_24h2.popf`](../patches/ntoskrnl/legacy_24h2.popf)
 - **Architecture:** `x64`
 - **Targets:** `Windows/System32/ntoskrnl.exe`
-- **Summary:** POPCNT emulation, the 24H2 generic #UD handler, KiCpuFeatureTable/0x5D gates, and optional timer/8254 fixes for pre-2006 CPUs.
+- **Summary:** POPCNT/CX16/SSE emulation, the 24H2 generic #UD handler, KiCpuFeatureTable/0x5D gates, and optional timer/8254 fixes for pre-2006 CPUs.
 
 ##### `prefetchw` — Verified PREFETCHW neutralisation (`option: patch_prefetchw`, default `true`)
 
@@ -859,10 +859,11 @@ Delegates to legacy_cpu.popf (XSAVE/CET/KVA-shadow/RDRAND).
 
 ##### `legacy_24h2` — Install the Win11 24H2..26H2 legacy CPU bundle (POPCNT + #UD handler) (`option: patch_legacy_24h2`, default `true`)
 
-- **Applies:** Windows 11 24H2 / 25H2 / 26H2 x64 on pre-2006 CPUs (Pentium 4/Pentium D, early Socket 754/939 Athlon 64)
+- **Applies:** Windows 11 24H2 / 25H2 / 26H2 x64 on pre-2006 CPUs (Pentium 4/Pentium D, early Socket 754/939 Athlon 64); 27H2 with enable_27h2
 
-This is the optional all-in-one path recovered from the original
-ntoskrnl_legacy_patcher.exe, for the Germanium branch kernels (24H2..26H2):
+This is the optional all-in-one path ported from the tested legacy patcher
+(new_patch_ntoskrnl_legacy.py), for the Germanium branch kernels (24H2..26H2
+and, with enable_27h2, 27H2):
 
   * dynamic 64-bit Ring 0 POPCNT -> software SWAR core + per-addressing-form
     thunks (43 thunks for the 114 POPCNT sites on build 26300);
@@ -870,10 +871,15 @@ ntoskrnl_legacy_patcher.exe, for the Germanium branch kernels (24H2..26H2):
     16/32/64-bit POPCNT;
   * CX16 shim with the two extra 24H2 thunks;
   * clears the CX16 / SSE4.2 / LAHF_LM Required bits in KiCpuFeatureTable,
-    NOPs the related 0x5D CPUID gates, early CET wrmsr, and the Phase 0 0x3E
-    check;
+    NOPs the related 0x5D CPUID gates (including the 26H2/27H2 signatures),
+    bypasses the AMD non-SVM rdmsr(0xC0010114) path, early CET wrmsr, and the
+    Phase 0 0x3E check; disables Intel KVA Shadow in-kernel;
   * optional timer workarounds via `-O timer=hpet|apic|apic-nohlt|8254|none`
     (default hpet; use `-O timer=8254` to restore the PC/AT PIT).
+  * 27H2: `-O missing=cx16,lahf,popcnt,ssse3,sse4.1` also builds the dynamic
+    Ring 0 SSSE3/SSE4.1 stubs and the 27H2 #UD extension, plus the CPUID
+    0x0A leaf guard.  These dynamic patches supersede the build-specific
+    ssse3_sse41_27h2 static artifact.
 
 Select features with `-O missing=cx16,lahf,popcnt` (default all three).
 The PREFETCHW byte scan is deliberately disabled here and the verified
@@ -883,8 +889,10 @@ Do NOT combine this spec with `ntoskrnl.cx16`: both install a CX16 shim and a
 #UD handler.  Use ntoskrnl.legacy_24h2 for 24H2..26H2 when POPCNT support is
 needed; use ntoskrnl.cx16 for older builds.
 
-27H2 builds are only attempted with `-O enable_27h2=true` and are not covered
-by the build-specific SSSE3/SSE4.1 static artifact.
+27H2 builds require `-O enable_27h2=true`.  The static
+`patches/ntoskrnl/ssse3_sse41_27h2.popf` artifact is still available for a
+build-29712-only fallback, but the tested dynamic path is `legacy_24h2` with
+SSSE3/SSE4.1 in `missing`.
 
 #### `ntoskrnl.legacy_cpu` (legacy alias: `kernel_legacy_cpu`) — Windows NT Kernel — Legacy CPU Feature Bypasses
 
