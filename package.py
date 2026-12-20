@@ -196,6 +196,13 @@ WIN8_K32 = {
 targets = [os.path.join(pydir, "python311.dll"), sys.executable] + sorted(
     glob.glob(os.path.join(pydir, "DLLs", "*.pyd"))
 )
+try:
+    import capstone as _cap
+
+    cap_dir = os.path.dirname(os.path.abspath(_cap.__file__))
+    targets.extend(sorted(glob.glob(os.path.join(cap_dir, "**", "*.dll"), recursive=True)))
+except ImportError:
+    pass
 needed_path_syms = set()
 errors = []
 

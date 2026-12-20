@@ -886,16 +886,8 @@ def _legacy_symbols(img: PEImage, options: dict[str, Any]) -> dict[str, int]:
 def op_prefetchw_scan(
     img: PEImage, params: dict[str, Any], options: dict[str, Any]
 ) -> tuple[str, str]:
-    """Rewrite real PREFETCHW instructions to length-preserving NOPs."""
-    verify = options.get("verify_prefetchw", True)
-    if isinstance(verify, str):
-        verify = verify.strip().lower() not in ("", "0", "false", "no", "off")
-    fallback = options.get("prefetchw_fallback", False)
-    if isinstance(fallback, str):
-        fallback = fallback.strip().lower() not in ("", "0", "false", "no", "off")
-    return legacy_cpu.neutralize_prefetchw(
-        img, verify=bool(verify), allow_heuristic_fallback=bool(fallback)
-    )
+    """Neutralise verified PREFETCHW instructions (runtime CPUID-gated by default)."""
+    return legacy_cpu.neutralize_prefetchw(img, params, options)
 
 
 @register_op("legacy_cpu_features")
@@ -903,7 +895,9 @@ def op_legacy_cpu_features(
     img: PEImage, params: dict[str, Any], options: dict[str, Any]
 ) -> tuple[str, str]:
     """Disable XSAVE/CET/shadow-stack/KVA-shadow/RDRAND use on pre-2006 CPUs."""
-    return legacy_cpu.patch_cpu_features(img, _legacy_symbols(img, options), options)
+    return legacy_cpu.patch_cpu_features(
+        img, _legacy_symbols(img, options), params, options
+    )
 
 
 @register_op("kernel_feature_gates")
@@ -936,13 +930,5 @@ def op_kernel_timer_patches(
 def op_kernel_legacy_24h2(
     img: PEImage, params: dict[str, Any], options: dict[str, Any]
 ) -> tuple[str, str]:
-    """Apply the recovered 24H2..26H2 legacy CPU bundle (POPCNT/UD24/CX16...)."""
+    """Apply the Win11 24H2..27H2 runtime CPUID-gated legacy CPU bundle."""
     return legacy_cpu.apply_legacy_24h2_op(img, params, options)
-
-
-@register_op("kernel_ssse3_sse41_27h2")
-def op_kernel_ssse3_sse41_27h2(
-    img: PEImage, params: dict[str, Any], options: dict[str, Any]
-) -> tuple[str, str]:
-    """Install the recovered Windows 11 27H2 (29712) SSSE3/SSE4.1 stubs."""
-    return legacy_cpu.apply_ssse3_sse41_27h2_op(img, params, options)

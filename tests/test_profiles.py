@@ -13,6 +13,7 @@ from src.core.profile import (
     load_profile,
     resolve_profile_path,
 )
+from winpopbit import apply_profile_build_overrides
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,15 +26,9 @@ class TestProfilesAndDocs(unittest.TestCase):
             ids,
             [
                 "win11_sse42",
-                "win11_legacy_24h2",
-                "win11_legacy_24h2_athlon64",
-                "win11_legacy_24h2_pentium4",
-                "win11_legacy_27h2",
-                "win11_legacy_27h2_athlon64",
-                "win11_legacy_27h2_pentium4",
                 "win11_via_u3xxx",
-                "win10_nx",
                 "win10_x64_legacy",
+                "win10_nx",
             ],
         )
 
@@ -55,87 +50,58 @@ class TestProfilesAndDocs(unittest.TestCase):
         self.assertTrue(w10.validate(ROOT / "blobs", allow_missing=False))
         self.assertTrue(w11.validate(ROOT / "blobs", allow_missing=True))
 
-    def test_legacy_win11_profiles_wire_bundle_timer_and_missing_features(self):
-        expected_legacy = {
-            "win11_legacy_24h2": ("hpet", "cx16,lahf,popcnt", False),
-            "win11_legacy_24h2_athlon64": ("8254", "cx16,lahf,popcnt", False),
-            "win11_legacy_24h2_pentium4": ("apic", "cx16,lahf,popcnt", False),
-            "win11_legacy_27h2": (
-                "hpet",
-                "cx16,lahf,popcnt,ssse3,sse4.1",
-                True,
-            ),
-            "win11_legacy_27h2_athlon64": (
-                "8254",
-                "cx16,lahf,popcnt,ssse3,sse4.1",
-                True,
-            ),
-            "win11_legacy_27h2_pentium4": (
-                "apic",
-                "cx16,lahf,popcnt,ssse3,sse4.1",
-                True,
-            ),
-        }
-        for profile_id, (timer, missing, enable_27h2) in expected_legacy.items():
+    def test_unified_win11_profile_wires_runtime_cpuid_and_untied_prefetchw(self):
+        for profile_id in ("win11_sse42", "win11_via_u3xxx"):
             with self.subTest(profile_id=profile_id):
                 prof = load_profile(ROOT / "profiles" / f"{profile_id}.profile")
-                nt_entries = [
-                    a
-                    for a in prof.applies
-                    if a.patch
-                    in ("ntoskrnl.cx16", "ntoskrnl.legacy_24h2", "ntoskrnl.sse42")
-                ]
-                # Exactly one kernel strategy: the bundle replaces ntoskrnl.sse42
-                # and must never be mixed with the standalone ntoskrnl.cx16 shim.
-                self.assertEqual(
-                    [a.patch for a in nt_entries], ["ntoskrnl.legacy_24h2"]
-                )
-                options = nt_entries[0].options
-                self.assertEqual(options.get("timer"), timer)
-                self.assertEqual(options.get("missing"), missing)
-                self.assertIs(options.get("enable_27h2"), enable_27h2)
+                by_id = {a.id: a for a in prof.applies}
 
-                # Inherited from win11_sse42: Setup bypasses, CI/boot-option
-                # patching (with PREFETCHW), 23H2 DLL replacements and offline tweaks.
-                self.assertEqual(
-                    [r.id for r in prof.replaces],
-                    ["wincodecs", "msxml6", "msxml6_wow64"],
-                )
-                self.assertTrue(
-                    any(a.patch == "winload.ci_bypass" for a in prof.applies)
-                )
-                self.assertTrue(any(r.id == "disable_refs" for r in prof.registry))
-                self.assertTrue(
-                    any("nointegritychecks" in c for c in prof.bcd_commands)
-                )
-                self.assertTrue(prof.validate(ROOT / "blobs", allow_missing=True))
+                nt = by_id["ntoskrnl"]
+                self.assertEqual(nt.patch, "ntoskrnl.legacy_24h2")
+                self.assertTrue(nt.options.get("runtime_cpuid"))
+                self.assertTrue(nt.options.get("enable_27h2"))
+                self.assertEqual(nt.options.get("timer"), "hpet")
+                self.assertEqual(nt.options.get("prefetchw"), "auto")
+
+                # winload CI bypass and winload PREFETCHW are cleanly untied
+                wl = by_id["winload"]
+                self.assertEqual(wl.patch, "winload.ci_bypass")
+                self.assertNotIn("patch_prefetchw", wl.options)
+                wl_pw = by_id["winload_prefetchw"]
+                self.assertEqual(wl_pw.patch, "winload.prefetchw")
+                self.assertEqual(wl_pw.options.get("prefetchw"), "auto")
+
+                # CLI/wizard overrides decouple timer & PREFETCHW cleanly
+                apply_profile_build_overrides(prof, timer="8254", prefetchw="none")
+                self.assertEqual(by_id["ntoskrnl"].options["timer"], "8254")
+                self.assertEqual(by_id["ntoskrnl"].options["prefetchw"], "none")
+                self.assertFalse(by_id["winload_prefetchw"].enabled)
 
     def test_win10_x64_legacy_profile(self):
         prof = load_profile(ROOT / "profiles" / "win10_x64_legacy.profile")
         by_id = {a.id: a for a in prof.applies}
         self.assertEqual(
-            sorted(a.patch for a in prof.applies),
-            ["ntoskrnl.cx16", "winload.ci_bypass"],
+            sorted(a.patch for a in prof.applies if a.enabled),
+            [
+                "ntoskrnl.cx16",
+                "shared.setupplatform_bcd",
+                "winload.ci_bypass",
+                "winload.prefetchw",
+            ],
         )
         self.assertEqual(by_id["ntoskrnl"].targets, ("Windows/System32/ntoskrnl.exe",))
-        winload = by_id["winload"]
-        self.assertEqual(
-            winload.targets,
-            (
-                "Windows/System32/boot/winload.efi",
-                "Windows/System32/winload.efi",
-                "Windows/System32/boot/winload.exe",
-                "Windows/System32/winload.exe",
-            ),
-        )
-        self.assertTrue(winload.options.get("patch_ci_filter"))
-        self.assertTrue(winload.options.get("patch_boot_options"))
-        self.assertTrue(winload.options.get("patch_prefetchw"))
-        # No Windows 11-only Setup bypasses or replacement DLLs on Windows 10.
+        self.assertTrue(by_id["ntoskrnl"].options.get("runtime_cpuid"))
+        self.assertEqual(by_id["ntoskrnl"].options.get("prefetchw"), "auto")
+        self.assertEqual(by_id["winload_prefetchw"].options.get("prefetchw"), "auto")
         self.assertEqual(prof.replaces, [])
         self.assertTrue(any(r.id == "disable_refs" for r in prof.registry))
         self.assertTrue(any("nointegritychecks" in c for c in prof.bcd_commands))
         self.assertTrue(prof.validate(ROOT / "blobs", allow_missing=False))
+
+        apply_profile_build_overrides(prof, prefetchw="none")
+        self.assertFalse(by_id["winload_prefetchw"].enabled)
+        self.assertEqual(by_id["ntoskrnl"].options["prefetchw"], "none")
+        self.assertIs(by_id["ntoskrnl"].options["patch_prefetchw"], False)
 
     def test_device_tree_override_and_cycle_detection(self):
         with tempfile.TemporaryDirectory() as td:

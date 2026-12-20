@@ -1,11 +1,13 @@
-"""Tests for the legacy-CPU PREFETCHW and CMPXCHG16B helpers."""
+"""Tests for runtime CPUID-gated PREFETCHW, CMPXCHG16B, and legacy 24H2 helpers."""
 
 from __future__ import annotations
 
 import struct
 import unittest
+from pathlib import Path
 
-from src.core import legacy_cpu
+from src.core import legacy_cpu, legacy_native
+from src.core.engine import apply_popf_to_image
 from src.core.pe_image import (
     IMAGE_SCN_CNT_CODE,
     IMAGE_SCN_MEM_EXECUTE,
@@ -13,111 +15,282 @@ from src.core.pe_image import (
     MACHINE_AMD64,
     PEImage,
 )
+from src.core.popf_loader import load_popf
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def _make_x64_pe_with_text(text: bytes) -> bytearray:
-    """Minimal PE32+ image with one executable .text section."""
-    raw_size = 0x200
-    buf = bytearray(0x200 + raw_size)
+def _make_x64_pe(
+    text: bytes,
+    *,
+    text_vsize: int | None = None,
+    text_raw_size: int = 0x400,
+    extra_sections: list[tuple[bytes, bytes, int]] | None = None,
+) -> bytearray:
+    """Minimal PE32+ image with `.text` and optional extra sections."""
+    extra_sections = extra_sections or []
+    num_sec = 1 + len(extra_sections)
+    hdr_size = 0x400
+    text_padded = text.ljust(text_raw_size, b"\x00")
+    tvsize = text_vsize if text_vsize is not None else len(text)
+
+    buf = bytearray(hdr_size)
     buf[0:2] = b"MZ"
     pe_off = 0x80
     struct.pack_into("<I", buf, 0x3C, pe_off)
     buf[pe_off : pe_off + 4] = b"PE\x00\x00"
     opt_size = 0xF0
     struct.pack_into(
-        "<HHIIIHH", buf, pe_off + 4, MACHINE_AMD64, 1, 0, 0, 0, opt_size, 0x0022
+        "<HHIIIHH", buf, pe_off + 4, MACHINE_AMD64, num_sec, 0, 0, 0, opt_size, 0x0022
     )
     opt_off = pe_off + 24
     struct.pack_into("<H", buf, opt_off, 0x20B)
     struct.pack_into("<I", buf, opt_off + 16, 0x1000)  # AddressOfEntryPoint
     struct.pack_into("<Q", buf, opt_off + 24, 0x140000000)
-    struct.pack_into("<I", buf, opt_off + 32, 0x1000)
-    struct.pack_into("<I", buf, opt_off + 36, 0x200)
-    struct.pack_into("<I", buf, opt_off + 56, 0x2000)  # SizeOfImage
-    struct.pack_into("<I", buf, opt_off + 60, 0x200)  # SizeOfHeaders
+    struct.pack_into("<I", buf, opt_off + 32, 0x1000)  # SectionAlignment
+    struct.pack_into("<I", buf, opt_off + 36, 0x200)  # FileAlignment
+    struct.pack_into("<I", buf, opt_off + 60, hdr_size)  # SizeOfHeaders
     struct.pack_into("<I", buf, opt_off + 108, 16)
+
     sec_off = opt_off + opt_size
-    struct.pack_into(
-        "<8sIIIIIIHHI",
-        buf,
-        sec_off,
-        b".text\x00\x00\x00",
-        0x200,
-        0x1000,
-        raw_size,
-        0x200,
-        0,
-        0,
-        0,
-        0,
-        IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
-    )
-    buf[0x200 : 0x200 + len(text)] = text
+    cur_rva = 0x1000
+    cur_raw = hdr_size
+
+    sec_defs = [
+        (
+            b".text\x00\x00\x00",
+            tvsize,
+            text_padded,
+            IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
+        )
+    ]
+    for name, payload, chars in extra_sections:
+        raw_sz = ((max(len(payload), 1) + 0x1FF) // 0x200) * 0x200
+        sec_defs.append(
+            (name[:8].ljust(8, b"\x00"), len(payload), payload.ljust(raw_sz, b"\x00"), chars)
+        )
+
+    for idx, (name8, vsz, raw_blob, chars) in enumerate(sec_defs):
+        struct.pack_into(
+            "<8sIIIIIIHHI",
+            buf,
+            sec_off + idx * 40,
+            name8,
+            vsz,
+            cur_rva,
+            len(raw_blob),
+            cur_raw,
+            0,
+            0,
+            0,
+            0,
+            chars,
+        )
+        buf.extend(raw_blob)
+        cur_raw += len(raw_blob)
+        cur_rva += ((max(vsz, len(raw_blob)) + 0xFFF) // 0x1000) * 0x1000
+
+    struct.pack_into("<I", buf, opt_off + 56, cur_rva)  # SizeOfImage
     return buf
 
 
 class TestPrefetchw(unittest.TestCase):
     def _image(self) -> PEImage:
-        # A real PREFETCHW at 0x1000 and a byte-identical sequence inside the
-        # rel32 displacement of a CALL at 0x1003 (candidate RVA 0x1004).
-        text = bytes.fromhex("0f0d08e80f0d0800") + b"\x90" * 0x1F8
-        return PEImage(_make_x64_pe_with_text(text), fast_load=True)
+        # 0x1000: prefetchw [rax]         (0F 0D 08)
+        # 0x1003: prefetchw [r8]          (41 0F 0D 08) - REX-prefixed!
+        # 0x1007: call +0x00080D0F        (E8 0F 0D 08 00) - fake 0F 0D inside disp32
+        # 0x100C: ret                     (C3)
+        text = bytes.fromhex("0f0d08410f0d08e80f0d0800c3")
+        return PEImage(_make_x64_pe(text, text_vsize=len(text)), fast_load=True)
 
-    def test_heuristic_skips_call_displacement(self):
+    def test_verified_discovery_finds_bare_and_rex_skips_call_disp(self):
         with self._image() as img:
-            status, _ = legacy_cpu.neutralize_prefetchw(img, verify=False)
-            self.assertEqual(status, "patched")
-            self.assertEqual(bytes(img.data[0x200:0x203]), b"\x0f\x1f\x00")
-            # The candidate inside the CALL displacement is left untouched.
-            self.assertEqual(bytes(img.data[0x204:0x206]), b"\x0f\x0d")
+            rvas, raw_count = legacy_cpu.find_verified_prefetchw_rvas(img)
+            self.assertEqual(raw_count, 3)
+            # 0x1000 (bare) and 0x1004 (0F 0D inside 41 0F 0D 08), skipping 0x1008 inside CALL
+            self.assertEqual(rvas, [0x1000, 0x1004])
 
-    def test_verified_mode_only_patches_instruction_start(self):
-        try:
-            import capstone  # noqa: F401
-        except ImportError:
-            self.skipTest("capstone is not installed")
+    def test_auto_mode_installs_runtime_cpuid_dispatcher_without_mutating_text(self):
+        spec = load_popf(ROOT / "patches" / "winload" / "prefetchw.popf")
         with self._image() as img:
-            status, _ = legacy_cpu.neutralize_prefetchw(img, verify=True)
+            orig_ep = img.entrypoint_rva()
+            res = apply_popf_to_image(img, spec, options={"prefetchw": "auto"})
+            self.assertFalse(res.failed)
+            self.assertEqual(res.patched_count, 1)
+            # Original PREFETCHW instructions stay intact on disk for CPUs with PREFETCHW (e.g. AMD K10)
+            self.assertEqual(bytes(img.data[0x400:0x407]), bytes.fromhex("0f0d08410f0d08"))
+            # Entry point now routes through the runtime CPUID dispatcher
+            self.assertNotEqual(img.entrypoint_rva(), orig_ep)
+            self.assertIn(legacy_cpu.PREFETCHW_RT_MAGIC, img.data)
+            # Re-running is idempotent
+            res2 = apply_popf_to_image(img, spec, options={"prefetchw": "auto"})
+            self.assertEqual(res2.already_patched_count, 1)
+
+    def test_force_mode_rewrites_bare_and_rex_prefetchw_statically(self):
+        spec = load_popf(ROOT / "patches" / "winload" / "prefetchw.popf")
+        with self._image() as img:
+            res = apply_popf_to_image(img, spec, options={"prefetchw": "force"})
+            self.assertFalse(res.failed)
+            self.assertEqual(res.patched_count, 1)
+            self.assertEqual(bytes(img.data[0x400:0x403]), b"\x0f\x1f\x00")
+            self.assertEqual(bytes(img.data[0x403:0x407]), b"\x41\x0f\x1f\x00")
+            # Candidate inside CALL rel32 displacement is untouched
+            self.assertEqual(bytes(img.data[0x408:0x40A]), b"\x0f\x0d")
+
+    def test_none_mode_skips_completely(self):
+        spec = load_popf(ROOT / "patches" / "winload" / "prefetchw.popf")
+        with self._image() as img:
+            before = bytes(img.data)
+            res = apply_popf_to_image(img, spec, options={"prefetchw": "none"})
+            self.assertFalse(res.failed)
+            self.assertEqual(res.patched_count, 0)
+            self.assertEqual(bytes(img.data), before)
+
+
+class TestCx16AndRuntimeTable(unittest.TestCase):
+    def test_runtime_patch_table_binary_layout(self):
+        tbl = legacy_native.RuntimePatchTable()
+        tbl.add_write(legacy_native.MISSING_CX16, 0x1234, b"\x90\x90\x90")
+        tbl.add_prefetchw_rvas(legacy_native.MISSING_PREFETCHW, [0x2000, 0x1000])
+        raw = tbl.serialize(0x5000)
+
+        active_mask, self_rva = struct.unpack_from("<II", raw, 0)
+        self.assertEqual(
+            active_mask, legacy_native.MISSING_CX16 | legacy_native.MISSING_PREFETCHW
+        )
+        self.assertEqual(self_rva, 0x5000)
+
+        # Record 1: RAW_WRITE
+        mask1, op1, ln1, rva1 = struct.unpack_from("<HBBI", raw, 8)
+        self.assertEqual((mask1, op1, ln1, rva1), (legacy_native.MISSING_CX16, 0, 3, 0x1234))
+        self.assertEqual(raw[16:19], b"\x90\x90\x90")
+
+        # Record 2: PREFETCHW_LIST (sorted RVAs)
+        mask2, op2, _pad, cnt2, _pad2 = struct.unpack_from("<HBBHH", raw, 19)
+        self.assertEqual((mask2, op2, cnt2), (legacy_native.MISSING_PREFETCHW, 2, 2))
+        rvas = struct.unpack_from("<II", raw, 27)
+        self.assertEqual(rvas, (0x1000, 0x2000))
+        # Terminator
+        self.assertEqual(struct.unpack_from("<H", raw, 35)[0], 0)
+
+    def test_cx16_form_to_export_handles_displacement_sites_runtime_and_static(self):
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "cx16.popf")
+        cx16_rule = next(r for r in spec.rules if r.name == "cx16_emulation")
+
+        # 0x1000: lock cmpxchg16b [r8+0x10]  (F0 49 0F C7 48 10) -> form "r8d10" -> export "r8_10"
+        # 0x1006: lock cmpxchg16b [rdi+0x20] (F0 48 0F C7 4F 20) -> form "rdi20" -> export "rdi_20"
+        # 0x1010: KiInvalidOpcodeFault prologue (48 83 EC 08 55 C3)
+        text = (
+            bytes.fromhex("f0490fc74810")
+            + bytes.fromhex("f0480fc74f20")
+            + b"\x90\x90\x90\x90"
+            + bytes.fromhex("4883ec0855c3")
+        )
+        data_sec = (b".data", b"\x00" * 0x100, 0xC0000040)
+
+        # Runtime CPUID-gated mode (default): sites stay intact on disk, dispatcher handles them
+        with PEImage(
+            _make_x64_pe(text, text_vsize=len(text), extra_sections=[data_sec]),
+            fast_load=True,
+        ) as img:
+            orig_ep = img.entrypoint_rva()
+            status, msg = legacy_cpu.patch_cx16_emulation(
+                img,
+                {"KiInvalidOpcodeFault": 0x1010},
+                cx16_rule.params,
+                {"runtime_cpuid": True},
+            )
             self.assertEqual(status, "patched")
-            self.assertEqual(bytes(img.data[0x200:0x203]), b"\x0f\x1f\x00")
-            self.assertEqual(bytes(img.data[0x204:0x206]), b"\x0f\x0d")
+            self.assertIn("redirected 2 lock cmpxchg16b site(s), skipped 0", msg)
+            self.assertIn("runtime CPUID dispatcher", msg)
+            self.assertNotEqual(img.entrypoint_rva(), orig_ep)
+            # Original lock cmpxchg16b stays untouched on disk for supported CPUs
+            self.assertEqual(bytes(img.data[0x400:0x406]), bytes.fromhex("f0490fc74810"))
+
+        # Static mode: both displacement forms rewritten to E8 rel32 + 90
+        with PEImage(
+            _make_x64_pe(text, text_vsize=len(text), extra_sections=[data_sec]),
+            fast_load=True,
+        ) as img:
+            status, msg = legacy_cpu.patch_cx16_emulation(
+                img,
+                {"KiInvalidOpcodeFault": 0x1010},
+                cx16_rule.params,
+                {"runtime_cpuid": False},
+            )
+            self.assertEqual(status, "patched")
+            self.assertIn("redirected 2 lock cmpxchg16b site(s), skipped 0", msg)
+            self.assertEqual(img.data[0x400], 0xE8)
+            self.assertEqual(img.data[0x405], 0x90)
+            self.assertEqual(img.data[0x406], 0xE8)
+            self.assertEqual(img.data[0x40B], 0x90)
+            self.assertEqual(img.data[0x410], 0xE9)
 
     def test_cx16_magic_is_idempotent(self):
-        text = legacy_cpu.CX16_MAGIC + b"\x90" * 0x1E0
-        with PEImage(_make_x64_pe_with_text(text), fast_load=True) as img:
+        text = legacy_cpu.CX16_MAGIC + b"\x90" * 0x100
+        with PEImage(_make_x64_pe(text), fast_load=True) as img:
             status, _ = legacy_cpu.patch_cx16_emulation(img, {}, {}, {})
             self.assertEqual(status, "already_patched")
 
-    def test_ssse3_sse41_stub_redirect_and_idempotency(self):
-        text = bytearray(b"\x90" * 0x200)
-        # A tiny synthetic stub containing the same 44 33 22 11 end-jump
-        # placeholder used by the real 27H2 blob.
-        text[0x100:0x105] = bytes.fromhex("e944332211")
-        stub_blob = bytes.fromhex("e944332211")
-        params = {
-            "stub_blob": " ".join(f"{b:02X}" for b in stub_blob),
-            "build": 0,
-            "sites": [
-                {
-                    "stub": 0x1100,
-                    "size": 5,
-                    "site": 0x1000,
-                    "site_size": 10,
-                }
+    def test_legacy_24h2_without_svm_sig_defers_workarounds_to_runtime_table(self):
+        """Regression test for cet_sig UnboundLocalError + runtime CPUID gating."""
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+
+        # 0x1000: popcnt rax, rcx (F3 48 0F B8 C1) + lock cmpxchg16b [r8+0x10] (F0 49 0F C7 48 10)
+        # 0x1010: KiInvalidOpcodeFault prologue (48 83 EC 08 55 C3)
+        # 0x1020: HalpHpetDiscover NVIDIA 0x10DE compare (81 FB DE 10 00 00)
+        text = (
+            bytes.fromhex("f3480fb8c1")
+            + bytes.fromhex("f0490fc74810")
+            + b"\x90\x90\x90\x90\x90"
+            + bytes.fromhex("4883ec0855c3")
+            + b"\x90" * 10
+            + bytes.fromhex("81fbde100000")
+        )
+        # PAGELK with NO AMD SVM signature, only early CET wrmsr sequence
+        pagelk_bytes = bytes.fromhex("b9a20600000f30f30f01e8f3410f0128f30f01ea")
+        # .rdata with SSE4.2 mandatory (0x0D) entry
+        rdata_bytes = bytes.fromhex("010000000000000000001000020000000d00000000000000")
+        data_bytes = b"\x00" * 0x100
+
+        pe_bytes = _make_x64_pe(
+            text,
+            text_vsize=len(text),
+            text_raw_size=0x400,
+            extra_sections=[
+                (b"PAGELK", pagelk_bytes, 0x60000020),
+                (b".rdata", rdata_bytes, 0x40000040),
+                (b".data", data_bytes, 0xC0000040),
             ],
-        }
-        with PEImage(_make_x64_pe_with_text(bytes(text)), fast_load=True) as img:
-            status, _message = legacy_cpu.apply_ssse3_sse41_27h2_op(img, params, {})
-            self.assertEqual(status, "patched")
-            self.assertEqual(img.data[0x200], 0xE9)
-            rel = struct.unpack_from("<i", img.data, 0x201)[0]
-            self.assertEqual(0x1000 + 5 + rel, 0x1100)
-            self.assertEqual(img.data[0x205:0x20A], b"\x90" * 5)
-            # The stub's own jmp rel32 now returns to site + 10.
-            rel_back = struct.unpack_from("<i", img.data, 0x301)[0]
-            self.assertEqual(0x1100 + 5 + rel_back, 0x100A)
-            status, _message = legacy_cpu.apply_ssse3_sse41_27h2_op(img, params, {})
-            self.assertEqual(status, "already_patched")
+        )
+        with PEImage(pe_bytes, fast_load=True) as img:
+            orig_ep = img.entrypoint_rva()
+            status, msg = legacy_cpu.apply_legacy_24h2_op(
+                img,
+                rule.params,
+                {
+                    "handler_rva": 0x1010,
+                    "timer": "hpet",
+                    "prefetchw": "none",
+                    "use_symbols": False,
+                    "runtime_cpuid": True,
+                },
+            )
+            self.assertEqual(status, "patched", msg)
+            self.assertIn("Runtime CPUID dispatcher", msg)
+            self.assertIn("Early CET wrmsr 0x6A2 bypass", msg)
+            self.assertNotEqual(img.entrypoint_rva(), orig_ep)
+            # POPCNT and CX16 remain native on disk (deferred to runtime CPUID dispatcher)
+            self.assertEqual(bytes(img.data[0x400:0x405]), bytes.fromhex("f3480fb8c1"))
+            self.assertEqual(bytes(img.data[0x405:0x40B]), bytes.fromhex("f0490fc74810"))
+            # HPET 0x10DE un-blacklisted statically (safe on all CPUs)
+            self.assertEqual(bytes(img.data[0x420:0x426]), bytes.fromhex("81fb00000000"))
+            # .rdata SSE4.2 entry flipped 0x0D -> 0x0C statically
+            self.assertIn(
+                bytes.fromhex("010000000000000000001000020000000c00000000000000"),
+                img.data,
+            )
 
 
 if __name__ == "__main__":

@@ -76,40 +76,30 @@ For the NX patches:
   ```bash
   python winpopbit.py patch hal_nx -i path\to\hal.dll -o path\to\hal_patched.dll
   ```
-* **Legacy CPUs without CMPXCHG16B / LAHF / PREFETCHW (e.g. Pentium 4 Prescott, early Socket 754 Athlon 64):**
+* **Legacy CPUs without CMPXCHG16B / LAHF / PREFETCHW / POPCNT (e.g. Pentium 4 Prescott, early Socket 754 Athlon 64, Core 2):**
+  The default `win11_sse42` (and `win11_via_u3xxx`) profiles now unify Windows 11 24H2..27H2 support for AMD K10, Core 2, VIA U3xxx, early Athlon 64, and Pentium 4 Prescott using a **boot-time runtime CPUID dispatcher**—so CPUs that natively support an instruction (for example AMD K10 for `PREFETCHW`, `CMPXCHG16B`, `LAHF/SAHF`, and `POPCNT`) automatically disable those workarounds at boot and execute native hardware instructions with zero overhead.
   ```bash
-  python winpopbit.py patch kernel_cx16 -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe
-  python winpopbit.py patch winload -i path\to\winload.efi -o path\to\winload_patched.exe
-  ```
-  `kernel_cx16` clears the CMPXCHG16B/LAHF requirement records, NOPs the relevant
-  KiSetFeatureBits gates, installs the emulation shim, and includes the
-  PREFETCHW/legacy-feature patches.  The `winload` patch neutralises PREFETCHW
-  by default.  A matching public PDB is downloaded automatically for the
-  symbol-derived offsets, and Capstone is required for instruction-boundary
-  verification and gate discovery.
+  # Unified Windows 11 24H2..27H2 ISO (default: timer=hpet, prefetchw=auto):
+  python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_Patched.iso --index 6
 
-  For **Windows 11 24H2..26H2** (and 27H2 with `-O enable_27h2=true`) on these
-  older CPUs (where POPCNT emulation and
-  the 24H2 stack are also needed), use the legacy compatibility bundle instead
-  of `kernel_cx16`:
+  # No-HPET boards: restore 8254 PIT (Athlon 64 / nForce3/4) or force APIC timer (P4 / Intel 865/915):
+  python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_K8.iso --index 6 --timer 8254
+  python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_P4.iso --index 6 --timer apic
+
+  # Control the decoupled PREFETCHW pass independently (auto | force | none):
+  python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_NoPW.iso --index 6 --prefetchw none
+
+  # Windows 10 x64 (1507-22H2) / Windows 11 (21H2-23H2) on pre-2006 x64 CPUs:
+  python winpopbit.py build -p win10_x64_legacy -i Win10_22H2_x64.iso -o Win10_x64.iso --index 1
+  ```
+  Standalone binary patchers are also available:
   ```bash
   python winpopbit.py patch kernel_legacy_24h2 -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe -O timer=8254
+  python winpopbit.py patch kernel_cx16 -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe
+  python winpopbit.py patch winload_prefetchw -i path\to\winload.efi -o path\to\winload_patched.efi
+  python winpopbit.py patch kernel_timer -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe -O timer=8254
   ```
-  It installs the dynamic POPCNT thunks, the 24H2 generic #UD handler, the CX16
-  shim, clears the CX16/SSE4.2/LAHF requirement bits, and applies the optional
-  timer mode (`hpet`, `apic`, `apic-nohlt`, `8254`, or `none`).  Do not combine
-  `kernel_legacy_24h2` with `kernel_cx16`: they are alternative paths.
-  On 27H2 also add `ssse3,sse4.1` to `-O missing=...` (for example
-  `-O missing=cx16,lahf,popcnt,ssse3,sse4.1`) to build the dynamic Ring 0
-  SSSE3/SSE4.1 stubs and #UD extension.
-  The standalone 24H2 timer workarounds (including PC/AT 8254 PIT restoration)
-  are also available as `kernel_timer` (defaults to `timer=8254`):
-  ```bash
-  python winpopbit.py patch kernel_timer -i path\to\ntoskrnl.exe -o path\to\ntoskrnl_patched.exe
-  ```
-  The old 27H2 build-29712 SSSE3/SSE4.1 static stubs are still available as
-  the build-specific `kernel_ssse3_sse41_27h2` fallback patch; apply it only
-  to that exact ntoskrnl build.  The dynamic path above is the tested one.
+  Capstone (`pip install capstone`) is required for verified instruction-boundary PREFETCHW analysis and KiSetFeatureBits gate discovery. A matching public PDB is downloaded automatically when available (using Windows ROOT-store verified TLS and a pure-Python MSF 7.00 parser). Do not combine `kernel_legacy_24h2` with `kernel_cx16`: use `kernel_legacy_24h2` for Windows 11 24H2+ and `kernel_cx16` for Windows 10 / 11 21H2..23H2.
 > [!NOTE]
 > If `-o` is omitted, the input binary will be modified and overwritten in-place.
 

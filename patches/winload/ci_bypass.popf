@@ -92,12 +92,3 @@ find = """
   @call2[ E8 ??*4 ]                 # call BlRemoveBootOption -> NOP
 """
 nop = ["call2"]
-
-[patch.prefetchw]
-title        = "Neutralise PREFETCHW in winload.exe / winload.efi"
-option       = "patch_prefetchw"
-option_aliases = ["patch_prefetchw_flag"]
-enabled      = true
-required     = false
-why          = "Delegates to winload/prefetchw.popf; winload runs PREFETCHW before the kernel #UD handler exists."
-include_popf = "prefetchw.popf"

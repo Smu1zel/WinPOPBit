@@ -1,9 +1,16 @@
-"""Legacy-CPU support helpers (PREFETCHW, CMPXCHG16B, LAHF/SAHF, CET, ...).
+"""Legacy-CPU support helpers (PREFETCHW, CMPXCHG16B, LAHF/SAHF, POPCNT, CET, ...).
 
-These passes need instruction-level analysis (Capstone) and PDB-derived
-symbols, so they live behind the ``op = "..."`` hooks used by the declarative
-``patches/ntoskrnl/*.popf`` and ``patches/winload/*.popf`` specs.  All machine
-code is assembled from ``patches/asm/*.s`` and supplied through ``params``.
+These passes require Capstone for x86-64 instruction-boundary verification and
+feature-gate discovery, and live behind the ``op = "..."`` hooks used by the
+declarative ``patches/ntoskrnl/*.popf`` and ``patches/winload/*.popf`` specs.
+All machine code is assembled from ``patches/asm/*.s`` and supplied through
+``params``.
+
+By default, emulation workarounds are installed behind the boot-time runtime
+CPUID dispatcher (``patches/asm/cpuid_patch_dispatcher_x64.s``), so CPUs that
+natively support an instruction (for example AMD K10 for PREFETCHW, CMPXCHG16B,
+LAHF/SAHF, and POPCNT) automatically disable those workarounds at boot and run
+native instructions with zero emulation overhead.
 """
 
 from __future__ import annotations
@@ -11,16 +18,32 @@ from __future__ import annotations
 import struct
 from typing import Any
 
+from . import legacy_native, symbols
 from .fixups import apply_cave_fixups
+from .legacy_native import (
+    MISSING_AMD_SVM,
+    MISSING_CET,
+    MISSING_CX16,
+    MISSING_LAHF,
+    MISSING_POPCNT,
+    MISSING_PREFETCHW,
+    MISSING_RDRAND,
+    MISSING_SSE41,
+    MISSING_SSE42,
+    MISSING_SSSE3,
+    MISSING_XSAVE,
+    RuntimePatchTable,
+)
 from .pattern import parse_byte_block
 from .pe_image import IMAGE_SCN_MEM_EXECUTE, PEImage, align_up
-from . import legacy_native
-from . import symbols
 
 IMAGE_SCN_MEM_WRITE = 0x80000000
 CX16_MAGIC = b"WINPOPBIT_CX16!"
 LEGACY24_MAGIC = b"WINPOPBIT_L24!"
+PREFETCHW_RT_MAGIC = b"WPB_PW_RT!"
+LEGACY_CPU_RT_MAGIC = b"WPB_LCPU_RT!"
 TIMER_MODES = ("hpet", "apic", "apic-nohlt", "8254", "none")
+PREFETCHW_MODES = ("auto", "force", "none")
 
 BUGCHECK_5D = b"\xb9\x5d\x00\x00\x00"
 
@@ -40,7 +63,6 @@ CET_OPCODES = (
     bytes.fromhex("0f01ca"),  # clac
 )
 
-# Old kernel_cx16 build safety lists.
 BAD_SECTIONS = {
     "POOLCODE",
     "INIT",
@@ -160,6 +182,20 @@ def _parse_int_list(value: Any) -> list[int]:
     return [int(tok, 0) for tok in text.split() if tok]
 
 
+def normalize_prefetchw_mode(options: dict[str, Any], default: str = "auto") -> str:
+    raw = options.get("prefetchw", options.get("mode", default))
+    if isinstance(raw, bool):
+        return "auto" if raw else "none"
+    val = str(raw).strip().lower().replace("_", "-")
+    if val in ("true", "yes", "on", "1", "runtime", "cpuid", "auto"):
+        return "auto"
+    if val in ("force", "static", "always"):
+        return "force"
+    if val in ("false", "no", "off", "0", "none", "skip", "disabled"):
+        return "none"
+    return val
+
+
 def _sections(img: PEImage) -> list[dict[str, Any]]:
     out = []
     for s in img.sections:
@@ -195,15 +231,96 @@ def _exec_sections(secs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         s
         for s in secs
-        if (s["chars"] & IMAGE_SCN_MEM_EXECUTE) and s["rawsize"]
+        if (s["chars"] & IMAGE_SCN_MEM_EXECUTE)
+        and s["rawsize"]
+        and s["name"] not in (".udshim", ".wpop", ".p4c")
     ]
 
 
+def _nonpaged_exec_cave(
+    img: PEImage, needed: int, section_name: bytes = b".wpop"
+) -> tuple[Any, int, int, str] | None:
+    """Only reuse a `.text` tail cave (non-pageable); otherwise append a non-paged section."""
+    found = img.find_exec_cave(
+        needed,
+        padding_bytes=(0x00, 0xCC, 0x90),
+        section_priority=lambda name: 0 if name == ".text" else 10,
+    )
+    if found is not None and found[3] == ".text":
+        return found
+    return img.append_exec_section(needed, section_name=section_name)
+
+
+def install_runtime_cpuid_dispatcher(
+    img: PEImage,
+    table: RuntimePatchTable,
+    params: dict[str, Any],
+    *,
+    marker: bytes = b"",
+    section_name: bytes = b".wpop",
+) -> tuple[int, str] | tuple[None, str]:
+    """Installs `cpuid_patch_dispatcher_x64.s` + serialized `table` at AddressOfEntryPoint."""
+    if "dispatcher_payload" not in params:
+        return (None, "Missing required param 'dispatcher_payload' for runtime CPUID gating.")
+    dispatcher = bytearray(parse_byte_block(params["dispatcher_payload"]))
+    dispatcher_fixups = list(params.get("dispatcher_fixups", []))
+    table_rel_off = align_up(len(dispatcher), 4)
+    dummy_table = table.serialize(0)
+    total = table_rel_off + len(dummy_table) + len(marker)
+
+    cave = _nonpaged_exec_cave(img, total, section_name=section_name)
+    if cave is None:
+        return (None, f"No executable cave available for {total}-byte CPUID dispatcher.")
+
+    sec, cave_file_off, cave_rva, sec_name = cave
+    table_rva = cave_rva + table_rel_off
+    orig_ep = img.entrypoint_rva()
+
+    err = apply_cave_fixups(
+        dispatcher,
+        cave_rva,
+        dispatcher_fixups,
+        {"@table": table_rva, "@orig_ep": orig_ep},
+        img,
+    )
+    if err:
+        return (None, f"Runtime CPUID dispatcher fixup failed: {err}")
+
+    table_bytes = table.serialize(cave_rva)
+    combined = bytearray(total)
+    combined[0 : len(dispatcher)] = dispatcher
+    combined[table_rel_off : table_rel_off + len(table_bytes)] = table_bytes
+    if marker:
+        combined[
+            table_rel_off + len(table_bytes) : table_rel_off
+            + len(table_bytes)
+            + len(marker)
+        ] = marker
+
+    img.write_cave(sec, cave_file_off, bytes(combined))
+    img.set_entrypoint_rva(cave_rva)
+    return (cave_rva, sec_name)
+
+
 # ---------------------------------------------------------------------------
-# PREFETCHW neutralisation
+# Capstone-verified PREFETCHW discovery & neutralisation
 # ---------------------------------------------------------------------------
-def _prefetch_candidates(secs: list[dict[str, Any]], data: bytes) -> list[int]:
-    out = []
+def find_verified_prefetchw_rvas(img: PEImage) -> tuple[list[int], int]:
+    """Returns `(verified_0f0d_rvas, total_raw_candidates)` using Capstone recursive disassembly.
+
+    Capstone is required. Handles both bare `0F 0D /1` and REX-prefixed
+    `4x 0F 0D /1` (`prefetchw [r8..r15]`) instructions by inspecting decoded
+    instruction mnemonics and locating the exact `0F 0D` byte offset within each
+    decoded instruction.
+    """
+    from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+    from capstone.x86 import X86_OP_IMM
+
+    secs = _sections(img)
+    data = bytes(img.data)
+
+    # Count raw candidates for diagnostic reporting
+    raw_count = 0
     for s in _exec_sections(secs):
         blob = data[s["raw"] : s["raw"] + s["rawsize"]]
         i = 0
@@ -215,27 +332,14 @@ def _prefetch_candidates(secs: list[dict[str, Any]], data: bytes) -> list[int]:
             if j + 2 >= len(blob):
                 break
             modrm = blob[j + 2]
-            # /1 == PREFETCHW, and it must be a memory operand (mod != 11b).
-            if ((modrm >> 3) & 7) != 1 or (modrm >> 6) == 3:
-                continue
-            out.append(s["va"] + j)
-    return out
+            if ((modrm >> 3) & 7) == 1 and (modrm >> 6) != 3:
+                raw_count += 1
 
+    if raw_count == 0:
+        return [], 0
 
-def _instruction_boundaries(img: PEImage, secs: list[dict[str, Any]]) -> bytearray:
-    """Marks every recursive-disassembly instruction start (by file offset).
-
-    Unlike the old per-function 0x2000-byte window, this walks each ``.pdata``
-    range once and still follows direct call/jump targets.  The returned
-    bytearray is indexed by file offset and avoids holding millions of Python
-    integers for large kernels.
-    """
-    from capstone import CS_ARCH_X86, CS_MODE_64, Cs
-    from capstone.x86 import X86_OP_IMM
-
-    data = bytes(img.data)
-    decoded = bytearray(len(data))
     visited = bytearray(len(data))
+    verified_rvas: set[int] = set()
 
     entries = {img.entrypoint_rva()}
     entries.update(img.exports().values())
@@ -247,25 +351,31 @@ def _instruction_boundaries(img: PEImage, secs: list[dict[str, Any]]) -> bytearr
     while work:
         start = work.pop()
         off = _rva_to_off(secs, start)
-        if off is None:
+        if off is None or visited[off]:
             continue
-        if decoded[off] or visited[off]:
+        sec = _section_for_rva(secs, start)
+        if sec is None or not (sec["chars"] & IMAGE_SCN_MEM_EXECUTE):
+            continue
+        if sec["name"] in (".udshim", ".wpop", ".p4c"):
             continue
         visited[off] = 1
 
         rng = img.find_pdata_func(start)
         end_rva = min(rng[1], start + 0x2000) if rng else start + 0x2000
-        sec = _section_for_rva(secs, start)
-        if sec is None:
-            continue
         end_rva = min(end_rva, sec["va"] + sec["rawsize"])
         if end_rva <= start:
             continue
+
         blob = data[off : off + (end_rva - start)]
         for insn in md.disasm(blob, start):
-            # The region lies inside one file-backed section, so mapping is linear.
-            decoded[off + (insn.address - start)] = 1
             mn = insn.mnemonic
+            if mn == "prefetchw":
+                raw = bytes(insn.bytes)
+                rel_idx = raw.find(b"\x0f\x0d")
+                if rel_idx >= 0 and rel_idx + 2 < len(raw):
+                    modrm = raw[rel_idx + 2]
+                    if ((modrm >> 3) & 7) == 1 and (modrm >> 6) != 3:
+                        verified_rvas.add(insn.address + rel_idx)
             if mn in ("ret", "int3", "ud2", "hlt", "iret", "iretq"):
                 break
             if mn.startswith("j"):
@@ -273,75 +383,90 @@ def _instruction_boundaries(img: PEImage, secs: list[dict[str, Any]]) -> bytearr
                     work.append(insn.operands[0].imm)
                 if mn == "jmp":
                     break
-            elif mn == "call" and insn.operands and insn.operands[0].type == X86_OP_IMM:
+            elif (
+                mn == "call"
+                and insn.operands
+                and insn.operands[0].type == X86_OP_IMM
+            ):
                 work.append(insn.operands[0].imm)
-    return decoded
 
-
-def _inside_call_jmp(secs: list[dict[str, Any]], data: bytes, rva: int) -> bool:
-    for back in range(1, 5):
-        off = _rva_to_off(secs, rva - back)
-        if off is not None and data[off] in (0xE8, 0xE9):
-            return True
-    return False
+    return sorted(verified_rvas), raw_count
 
 
 def neutralize_prefetchw(
     img: PEImage,
-    *,
-    verify: bool = True,
-    allow_heuristic_fallback: bool = False,
+    params: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
+    """Neutralise verified PREFETCHW instructions.
+
+    Modes (via `-O prefetchw=...` or `-O mode=...`):
+      - `auto`  (default): installs the boot-time runtime CPUID dispatcher so
+        CPUs with native PREFETCHW (`CPUID.80000001h:ECX[8] == 1`, e.g. AMD K10)
+        execute native PREFETCHW with zero rewrites, while CPUs lacking it
+        rewrite all verified sites to `0F 1F /0` at entry point.
+      - `force`: rewrites all verified PREFETCHW sites statically to `0F 1F /0`.
+      - `none`:  skips the PREFETCHW pass completely.
+    """
+    params = params or {}
+    options = options or {}
+
     if not img.is_x64:
         return ("skipped", "PREFETCHW neutralisation is only implemented for x64.")
-    secs = _sections(img)
-    data = bytes(img.data)
-    candidates = _prefetch_candidates(secs, data)
-    if not candidates:
+
+    mode = normalize_prefetchw_mode(options, default=str(params.get("default_mode", "auto")))
+    if mode not in PREFETCHW_MODES:
+        return (
+            "error",
+            f"Unknown prefetchw mode '{mode}' (expected auto, force, or none).",
+        )
+    if mode == "none":
+        return ("skipped", "PREFETCHW pass disabled (prefetchw=none).")
+
+    if mode == "auto" and PREFETCHW_RT_MAGIC in img.data:
+        return (
+            "already_patched",
+            "Runtime CPUID-gated PREFETCHW dispatcher is already installed.",
+        )
+
+    try:
+        verified, raw_count = find_verified_prefetchw_rvas(img)
+    except ImportError:
+        return (
+            "error",
+            "Capstone is required for verified PREFETCHW analysis (`pip install capstone`).",
+        )
+
+    if raw_count == 0:
         return ("not_found", "No PREFETCHW (0F 0D /1) candidate was found.")
+    if not verified:
+        return (
+            "not_found",
+            f"No verifiable PREFETCHW instruction remains ({raw_count} byte candidate(s) were data/mid-instruction).",
+        )
 
-    verified: list[int]
-    if verify:
-        try:
-            decoded = _instruction_boundaries(img, secs)
-        except ImportError:
-            return (
-                "error",
-                "Capstone is required to verify PREFETCHW candidates. "
-                "Install capstone or pass -O verify_prefetchw=false to use the "
-                "legacy heuristic explicitly.",
-            )
-        verified = []
-        for rva in candidates:
-            off = _rva_to_off(secs, rva)
-            if off is not None and decoded[off]:
-                verified.append(rva)
-        if not verified:
-            if not allow_heuristic_fallback:
-                return (
-                    "not_found",
-                    "No verifiable PREFETCHW instruction remains "
-                    f"({len(candidates)} byte candidate(s) were data/mid-instruction); "
-                    "if the image is already patched this is expected. Use "
-                    "-O verify_prefetchw=false explicitly for the legacy heuristic.",
-                )
-            verified = [
-                rva
-                for rva in candidates
-                if not _inside_call_jmp(secs, data, rva)
-            ]
-            note = " (verified map empty; fell back to the legacy CALL/JMP heuristic)"
-        else:
-            note = (
-                f" ({len(candidates) - len(verified)} candidate(s) skipped as "
-                "data/mid-instruction)"
-            )
-    else:
-        verified = [
-            rva for rva in candidates if not _inside_call_jmp(secs, data, rva)
-        ]
-        note = ""
+    skipped_note = f" ({raw_count - len(verified)} data/mid-instruction candidate(s) skipped)"
 
+    if mode == "auto":
+        table = RuntimePatchTable()
+        table.add_prefetchw_rvas(MISSING_PREFETCHW, verified)
+        cave_rva, info = install_runtime_cpuid_dispatcher(
+            img,
+            table,
+            params,
+            marker=PREFETCHW_RT_MAGIC,
+            section_name=b".wpop",
+        )
+        if cave_rva is None:
+            return ("error", info)
+        return (
+            "patched",
+            f"Installed runtime CPUID-gated PREFETCHW dispatcher in {info} @ RVA 0x{cave_rva:X} "
+            f"covering {len(verified)} verified site(s){skipped_note} "
+            "(disabled automatically when CPUID.80000001h:ECX[8] == 1).",
+        )
+
+    secs = _sections(img)
     patched = 0
     for rva in verified:
         off = _rva_to_off(secs, rva)
@@ -355,13 +480,12 @@ def neutralize_prefetchw(
         return ("not_found", "No PREFETCHW candidates were patched.")
     return (
         "patched",
-        f"Neutralised {patched} PREFETCHW site(s) across {len(candidates)} "
-        f"candidate(s){note}.",
+        f"Statically neutralised {patched} verified PREFETCHW site(s){skipped_note}.",
     )
 
 
 # ---------------------------------------------------------------------------
-# KiSetFeatureBits bugcheck-gate discovery
+# KiSetFeatureBits bugcheck-gate discovery (Capstone required)
 # ---------------------------------------------------------------------------
 def _find_5d_blocks(secs: list[dict[str, Any]], data: bytes) -> list[int]:
     out = []
@@ -398,7 +522,7 @@ def _linear_reaches(
 
 def _is_call_result_branch(secs: list[dict[str, Any]], data: bytes, addr: int) -> bool:
     off = _rva_to_off(secs, addr)
-    if off is None:
+    if off is None or off < 2:
         return False
     return data[off - 2 : off] in (b"\x84\xc0", b"\x85\xc0")
 
@@ -427,9 +551,6 @@ def _find_bugcheck_branches(
     gates = []
     prev = None
     for insn in md.disasm(data[off : off + (func_end - func_start)], func_start):
-        # A branch testing the *return value* of a call must not be skipped:
-        # the callee is reporting a failure, and continuing with that failure
-        # state crashes later (observed on 1511/1607).
         if prev is not None and prev.mnemonic == "call" and insn.mnemonic.startswith("j"):
             prev = insn
             continue
@@ -476,12 +597,7 @@ def discover_kernel_layout(
         else:
             later = sorted(v for v in syms.values() if v > func)
             end = later[0] if later else func + 0x2000
-        try:
-            gates = _find_bugcheck_branches(secs, data, func, end)
-        except ImportError:
-            if verbose:
-                print("[-] Capstone unavailable; cannot auto-discover feature gates.")
-            gates = []
+        gates = _find_bugcheck_branches(secs, data, func, end)
     if verbose:
         print(
             "[*] symbols: handler=0x%X KiSetFeatureBits=0x%X gates=%d"
@@ -501,7 +617,13 @@ def patch_feature_gates(
     func = syms.get("KiSetFeatureBits")
 
     if not gates and use_symbols:
-        layout = discover_kernel_layout(img, syms)
+        try:
+            layout = discover_kernel_layout(img, syms)
+        except ImportError:
+            return (
+                "error",
+                "Capstone is required for KiSetFeatureBits gate discovery (`pip install capstone`).",
+            )
         gates = layout["gates"]
         func = layout["func"]
     if not gates:
@@ -549,7 +671,7 @@ def patch_feature_gates(
 
 
 # ---------------------------------------------------------------------------
-# Non-CX16 legacy CPU feature patches
+# Non-CX16 legacy CPU feature patches (runtime CPUID-gated by default)
 # ---------------------------------------------------------------------------
 def _ret_zero() -> bytes:
     return bytes.fromhex("33c0c3")  # xor eax,eax ; ret
@@ -559,23 +681,29 @@ def _ret_one() -> bytes:
     return bytes.fromhex("b001c3")  # mov al,1 ; ret
 
 
-def _patch_symbol_bytes(
+def _collect_symbol_patch(
     img: PEImage,
+    secs: list[dict[str, Any]],
     syms: dict[str, int],
     name: str,
     payload: bytes,
+    mask: int,
+    runtime_table: RuntimePatchTable | None,
     *,
     pad_to: int | None = 5,
 ) -> str:
     rva = syms.get(name)
     if rva is None:
         return "missing"
-    off = _rva_to_off(_sections(img), rva)
+    off = _rva_to_off(secs, rva)
     if off is None:
         return "missing"
     target = bytearray(payload)
     if pad_to is not None and len(target) < pad_to:
         target.extend(b"\x90" * (pad_to - len(target)))
+    if runtime_table is not None:
+        runtime_table.add_write(mask, rva, bytes(target))
+        return "patched"
     if bytes(img.data[off : off + len(target)]) == bytes(target):
         return "already"
     img.data[off : off + len(target)] = target
@@ -583,7 +711,9 @@ def _patch_symbol_bytes(
 
 
 def _patch_cet_wrmsr(
-    img: PEImage, secs: list[dict[str, Any]]
+    img: PEImage,
+    secs: list[dict[str, Any]],
+    runtime_table: RuntimePatchTable | None,
 ) -> tuple[int, int, list[int]]:
     pat = bytes.fromhex("b9a2060000")  # mov ecx, 0x6A2
     patched = 0
@@ -600,12 +730,17 @@ def _patch_cet_wrmsr(
             if blob[j + 5 : j + 7] != b"\x0f\x30":  # wrmsr
                 continue
             off = s["raw"] + j
-            if img.data[off : off + 7] == b"\x90" * 7:
+            rva = s["va"] + j
+            if runtime_table is not None:
+                runtime_table.add_write(MISSING_CET, rva, b"\x90" * 7)
+                sites.append(rva)
+                patched += 1
+            elif img.data[off : off + 7] == b"\x90" * 7:
                 already += 1
-                continue
-            img.data[off : off + 7] = b"\x90" * 7
-            sites.append(s["va"] + j)
-            patched += 1
+            else:
+                img.data[off : off + 7] = b"\x90" * 7
+                sites.append(rva)
+                patched += 1
     return patched, already, sites
 
 
@@ -625,13 +760,11 @@ def _patch_cet_instructions(
     img: PEImage,
     secs: list[dict[str, Any]],
     syms: dict[str, int],
+    runtime_table: RuntimePatchTable | None,
     extra_anchors: list[int] | None = None,
 ) -> tuple[int, int]:
-    """NOP CET instructions only inside the #UD handler (and given anchors)."""
-    try:
-        anchors = [syms.get("KiInvalidOpcodeFault")]
-    except Exception:
-        anchors = []
+    """NOP CET instructions inside KiInvalidOpcodeFault (and given anchors)."""
+    anchors = [syms.get("KiInvalidOpcodeFault")]
     anchors.extend(extra_anchors or [])
     anchors = [a for a in anchors if a is not None]
     if not anchors:
@@ -643,7 +776,7 @@ def _patch_cet_instructions(
         hit = [r for r in all_ranges if r[0] <= a < r[1]]
         ranges.extend(hit if hit else [(a, a + 0x400)])
 
-    starts = {}
+    starts: dict[tuple[int, int], set[int]] = {}
     data = bytes(img.data)
     patched = 0
     already = 0
@@ -665,16 +798,21 @@ def _patch_cet_instructions(
                 if rva not in starts[owner]:
                     continue
                 off = s["raw"] + j
-                if img.data[off : off + len(op)] == b"\x90" * len(op):
+                if runtime_table is not None:
+                    runtime_table.add_write(MISSING_CET, rva, b"\x90" * len(op))
+                    patched += 1
+                elif img.data[off : off + len(op)] == b"\x90" * len(op):
                     already += 1
-                    continue
-                img.data[off : off + len(op)] = b"\x90" * len(op)
-                patched += 1
+                else:
+                    img.data[off : off + len(op)] = b"\x90" * len(op)
+                    patched += 1
     return patched, already
 
 
 def _patch_rdrand(
-    img: PEImage, secs: list[dict[str, Any]]
+    img: PEImage,
+    secs: list[dict[str, Any]],
+    runtime_table: RuntimePatchTable | None,
 ) -> tuple[int, int]:
     pat = bytes.fromhex("33c9bf010000000fc7f2")  # xor ecx,ecx; mov edi,1; rdrand edx
     patched = 0
@@ -690,10 +828,14 @@ def _patch_rdrand(
             if j < 2:
                 continue
             off = s["raw"] + j - 2
+            rva = s["va"] + j - 2
             if img.data[off] == 0xEB:
                 already += 1
             elif img.data[off] == 0x73 and img.data[off + 1] < 0x80:
-                img.data[off] = 0xEB
+                if runtime_table is not None:
+                    runtime_table.add_write(MISSING_RDRAND, rva, b"\xeb")
+                else:
+                    img.data[off] = 0xEB
                 patched += 1
     return patched, already
 
@@ -701,13 +843,25 @@ def _patch_rdrand(
 def patch_cpu_features(
     img: PEImage,
     syms: dict[str, int],
-    options: dict[str, Any],
+    params: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    # Backwards-compatible aliases from the original kernel_cx16 patcher.
+    params = params or {}
+    options = options or {}
+
     if "xsave_stub" in options and "patch_xsave" not in options:
         options = {**options, "patch_xsave": options["xsave_stub"]}
     if "kva_enable_stub" in options and "patch_kva_shadow" not in options:
         options = {**options, "patch_kva_shadow": options["kva_enable_stub"]}
+
+    runtime_cpuid = _opt_bool(options, "runtime_cpuid", True)
+    if runtime_cpuid and LEGACY_CPU_RT_MAGIC in img.data:
+        return (
+            "already_patched",
+            "Runtime CPUID-gated legacy CPU feature dispatcher is already installed.",
+        )
+
+    runtime_table = RuntimePatchTable() if runtime_cpuid else None
     secs = _sections(img)
     parts = []
     patched = 0
@@ -715,56 +869,83 @@ def patch_cpu_features(
     missing = []
 
     if _opt_bool(options, "patch_xsave", True):
-        st = _patch_symbol_bytes(img, syms, "KiInitializeXSave", _ret_zero())
-        parts.append("xsave=%s" % st)
+        st = _collect_symbol_patch(
+            img, secs, syms, "KiInitializeXSave", _ret_zero(), MISSING_XSAVE, runtime_table
+        )
+        parts.append(f"xsave={st}")
         patched += st == "patched"
         already += st == "already"
-        missing += [st] if st == "missing" else []
+        if st == "missing":
+            missing.append("xsave")
 
     if _opt_bool(options, "patch_shadow_stacks", True):
-        st = _patch_symbol_bytes(
-            img, syms, "KiInitializeKernelShadowStacks", _ret_zero(), pad_to=None
+        st = _collect_symbol_patch(
+            img,
+            secs,
+            syms,
+            "KiInitializeKernelShadowStacks",
+            _ret_zero(),
+            MISSING_CET,
+            runtime_table,
+            pad_to=None,
         )
-        parts.append("shadow_stacks=%s" % st)
+        parts.append(f"shadow_stacks={st}")
         patched += st == "patched"
         already += st == "already"
-        missing += [st] if st == "missing" else []
+        if st == "missing":
+            missing.append("shadow_stacks")
 
     if _opt_bool(options, "patch_kva_shadow", True):
-        rva = syms.get("KiIsKvaShadowDisabled")
-        st = "missing"
-        if rva is not None:
-            off = _rva_to_off(secs, rva)
-            if off is not None:
-                target = bytearray(_ret_one()) + b"\x90" * 8  # 3 + 8 = 11 bytes
-                if bytes(img.data[off : off + 11]) == bytes(target):
-                    st = "already"
-                else:
-                    img.data[off : off + 11] = target
-                    st = "patched"
-        parts.append("kva_shadow=%s" % st)
+        kva_mask = MISSING_CX16 | MISSING_LAHF | MISSING_PREFETCHW
+        st = _collect_symbol_patch(
+            img,
+            secs,
+            syms,
+            "KiIsKvaShadowDisabled",
+            _ret_one(),
+            kva_mask,
+            runtime_table,
+            pad_to=11,
+        )
+        parts.append(f"kva_shadow={st}")
         patched += st == "patched"
         already += st == "already"
-        missing += [st] if st == "missing" else []
+        if st == "missing":
+            missing.append("kva_shadow")
 
     if _opt_bool(options, "patch_cet", True):
         try:
-            wp, wa, sites = _patch_cet_wrmsr(img, secs)
-            ip, ia = _patch_cet_instructions(img, secs, syms, extra_anchors=sites)
+            wp, wa, sites = _patch_cet_wrmsr(img, secs, runtime_table)
+            ip, ia = _patch_cet_instructions(
+                img, secs, syms, runtime_table, extra_anchors=sites
+            )
         except ImportError:
-            parts.append("cet=needs-capstone")
-            missing.append("missing")
-        else:
-            parts.append("cet_wrmsr=%d+%d" % (wp, wa))
-            parts.append("cet_insns=%d+%d" % (ip, ia))
-            patched += wp + ip
-            already += wa + ia
+            return (
+                "error",
+                "Capstone is required for CET instruction verification (`pip install capstone`).",
+            )
+        parts.append(f"cet_wrmsr={wp}+{wa}")
+        parts.append(f"cet_insns={ip}+{ia}")
+        patched += wp + ip
+        already += wa + ia
 
     if _opt_bool(options, "patch_rdrand", True):
-        rp, ra = _patch_rdrand(img, secs)
-        parts.append("rdrand=%d+%d" % (rp, ra))
+        rp, ra = _patch_rdrand(img, secs, runtime_table)
+        parts.append(f"rdrand={rp}+{ra}")
         patched += rp
         already += ra
+
+    if runtime_table is not None and not runtime_table.is_empty:
+        cave_rva, info = install_runtime_cpuid_dispatcher(
+            img,
+            runtime_table,
+            params,
+            marker=LEGACY_CPU_RT_MAGIC,
+            section_name=b".wpop",
+        )
+        if cave_rva is None:
+            return ("error", info)
+        parts.append(f"cpuid_dispatcher={info}@0x{cave_rva:X}")
 
     msg = "Legacy CPU features: " + ", ".join(parts)
     if patched:
@@ -774,20 +955,19 @@ def patch_cpu_features(
     if missing:
         return (
             "error",
-            msg + " (missing PDB symbols; use_symbols=false or a valid ntoskrnl PDB is required)",
+            msg + " (missing PDB symbols; ensure internet/local PDB cache is available)",
         )
     return ("not_found", msg)
 
 
 # ---------------------------------------------------------------------------
-# CMPXCHG16B / LAHF emulation
+# CMPXCHG16B / LAHF emulation (Win10 x64 / Win11 21H2..23H2)
 # ---------------------------------------------------------------------------
 def _find_lock_slot(img: PEImage, secs: list[dict[str, Any]]) -> int | None:
     best = None
     for s in secs:
         if not (s["chars"] & IMAGE_SCN_MEM_WRITE) or s["name"] in BAD_SECTIONS:
             continue
-        # The lock word must never be pageable while held.
         if s["name"].startswith("PAGE"):
             continue
         end = s["va"] + s["vsize"]
@@ -848,29 +1028,8 @@ def _parse_sites_option(value: Any) -> list[dict[str, Any]]:
         if not item:
             continue
         rva_s, form = item.split(":", 1)
-        out.append(
-            {
-                "rva": int(rva_s, 0),
-                "form": form,
-                "len": SITE_LEN[form],
-            }
-        )
+        out.append({"rva": int(rva_s, 0), "form": form, "len": SITE_LEN[form]})
     return out
-
-
-def _cx16_safe_cave(
-    img: PEImage, needed: int, section_name: bytes
-) -> tuple[Any, int, int, str] | None:
-    # Only reuse a .text tail cave (non-pageable); otherwise append a fresh
-    # executable section.  Pageable caves caused IRQL_NOT_LESS_OR_EQUAL.
-    found = img.find_exec_cave(
-        needed,
-        padding_bytes=(0x00, 0xCC, 0x90),
-        section_priority=lambda name: 0 if name == ".text" else 10,
-    )
-    if found is not None and found[3] == ".text":
-        return found
-    return img.append_exec_section(needed, section_name=section_name)
 
 
 def patch_cx16_emulation(
@@ -892,9 +1051,17 @@ def patch_cx16_emulation(
         if key not in params:
             return ("error", f"cx16 operation missing required param '{key}'")
 
+    runtime_cpuid = _opt_bool(options, "runtime_cpuid", True)
     handler_rva = _opt_int(options, "handler_rva")
     if handler_rva is None:
         handler_rva = syms.get("KiInvalidOpcodeFault")
+    if handler_rva is None:
+        try:
+            handler_rva = legacy_native.find_ki_invalid_opcode_fault(
+                legacy_native.PEImage(img.data), syms
+            )
+        except Exception:
+            handler_rva = None
     if handler_rva is None:
         return (
             "error",
@@ -916,10 +1083,7 @@ def patch_cx16_emulation(
     shim_exports = dict(params["shim_exports"])
     for required_export in ("r10", "r11"):
         if required_export not in shim_exports:
-            return (
-                "error",
-                f"CMPXCHG16B shim export '{required_export}' is missing.",
-            )
+            return ("error", f"CMPXCHG16B shim export '{required_export}' is missing.")
     tramp = bytearray(parse_byte_block(params["tramp_payload"]))
     tramp_fixups = list(params.get("tramp_fixups", []))
     lahf = bytearray(parse_byte_block(params["lahf_payload"]))
@@ -932,7 +1096,7 @@ def patch_cx16_emulation(
     tramp_off = align_up(lahf_off + len(lahf), 16)
     total = tramp_off + len(tramp)
 
-    cave = _cx16_safe_cave(img, total, b".p4c")
+    cave = _nonpaged_exec_cave(img, total, b".p4c")
     if cave is None:
         return (
             "error",
@@ -943,7 +1107,7 @@ def patch_cx16_emulation(
     lahf_rva = cave_rva + lahf_off
     tramp_rva = cave_rva + tramp_off
 
-    symbols = {
+    sym_map = {
         "@lock": lock_rva,
         "@worker": shim_rva,
         "@r11": shim_rva + int(shim_exports["r11"]),
@@ -957,7 +1121,7 @@ def patch_cx16_emulation(
         (lahf, lahf_rva, [], "lahf"),
         (tramp, tramp_rva, tramp_fixups, "tramp"),
     ):
-        err = apply_cave_fixups(payload, base, fixups, symbols, img)
+        err = apply_cave_fixups(payload, base, fixups, sym_map, img)
         if err:
             return ("error", f"cx16 {label} fixup failed: {err}")
 
@@ -967,23 +1131,30 @@ def patch_cx16_emulation(
     combined[tramp_off : tramp_off + len(tramp)] = tramp
     img.write_cave(sec, cave_file_off, bytes(combined))
 
+    # Re-read sections after cave allocation
+    secs = _sections(img)
+    runtime_table = RuntimePatchTable() if runtime_cpuid else None
+
     patched_sites = 0
     skipped_sites = 0
     for site in sites:
         form = site.get("form")
-        if form not in shim_exports or form not in SITE_LEN:
+        export_key = FORM_TO_EXPORT.get(form, form)
+        if export_key not in shim_exports or form not in SITE_LEN:
             skipped_sites += 1
             continue
-        off = _rva_to_off(secs, int(site["rva"]))
+        site_rva = int(site["rva"])
+        off = _rva_to_off(secs, site_rva)
         if off is None:
             skipped_sites += 1
             continue
         site_len = int(site.get("len", SITE_LEN[form]))
-        rel = (shim_rva + int(shim_exports[form])) - (int(site["rva"]) + 5)
-        img.data[off] = 0xE8
-        struct.pack_into("<i", img.data, off + 1, rel)
-        for k in range(5, site_len):
-            img.data[off + k] = 0x90
+        rel = (shim_rva + int(shim_exports[export_key])) - (site_rva + 5)
+        call_bytes = b"\xe8" + struct.pack("<i", rel) + b"\x90" * (site_len - 5)
+        if runtime_table is not None:
+            runtime_table.add_write(MISSING_CX16, site_rva, call_bytes)
+        else:
+            img.data[off : off + site_len] = call_bytes
         patched_sites += 1
 
     hooked = False
@@ -991,20 +1162,34 @@ def patch_cx16_emulation(
         off = _rva_to_off(secs, handler_rva)
         if off is None:
             return ("error", f"#UD handler RVA 0x{handler_rva:X} is not mapped.")
-        img.data[off] = 0xE9
-        struct.pack_into("<i", img.data, off + 1, tramp_rva - (handler_rva + 5))
+        jmp_bytes = b"\xe9" + struct.pack("<i", tramp_rva - (handler_rva + 5))
+        if runtime_table is not None:
+            runtime_table.add_write(
+                MISSING_CX16 | MISSING_LAHF | MISSING_PREFETCHW, handler_rva, jmp_bytes
+            )
+        else:
+            img.data[off : off + 5] = jmp_bytes
         hooked = True
+
+    disp_note = ""
+    if runtime_table is not None and not runtime_table.is_empty:
+        disp_rva, disp_sec = install_runtime_cpuid_dispatcher(
+            img, runtime_table, params, section_name=b".wpop"
+        )
+        if disp_rva is None:
+            return ("error", disp_sec)
+        disp_note = f"; runtime CPUID dispatcher in {disp_sec} @ 0x{disp_rva:X}"
 
     msg = (
         f"Installed CMPXCHG16B/LAHF emulation in {section} cave RVA "
         f"0x{cave_rva:X}: redirected {patched_sites} lock cmpxchg16b site(s), "
-        f"skipped {skipped_sites}; #UD hook={'yes' if hooked else 'no'}."
+        f"skipped {skipped_sites}; #UD hook={'yes' if hooked else 'no'}{disp_note}."
     )
     return ("patched", msg)
 
 
 # ---------------------------------------------------------------------------
-# Timer / 8254 PIT patches and the 24H2..26H2 legacy CPU bundle
+# Timer / 8254 PIT patches and the unified Win11 24H2..27H2 legacy CPU bundle
 # ---------------------------------------------------------------------------
 def apply_timer_patches_op(
     img: PEImage, params: dict[str, Any], options: dict[str, Any]
@@ -1027,8 +1212,10 @@ def apply_timer_patches_op(
             syms = {}
     try:
         notes = legacy_native.apply_timer_patches(pe, mode, syms)
-    except Exception as exc:  # noqa: BLE001 - surfaced as an op error
+    except Exception as exc:  # noqa: BLE001
         return ("error", f"Timer patch failed: {exc}")
+    finally:
+        img.reload()
 
     changed = [n for n in notes if "[WARN]" not in n]
     if changed:
@@ -1044,7 +1231,7 @@ def apply_legacy_24h2_op(
     if LEGACY24_MAGIC in img.data:
         return (
             "already_patched",
-            "The Windows 11 24H2..26H2 legacy CPU bundle is already installed.",
+            "The Windows 11 24H2..27H2 legacy CPU bundle is already installed.",
         )
     if CX16_MAGIC in img.data:
         return (
@@ -1060,9 +1247,12 @@ def apply_legacy_24h2_op(
         "sse_cores_payload",
         "ud27_ext_payload",
     )
-    missing = [key for key in required if key not in params]
-    if missing:
-        return ("error", "legacy_24h2 op missing payload(s): " + ", ".join(missing))
+    missing_params = [key for key in required if key not in params]
+    if missing_params:
+        return (
+            "error",
+            "legacy_24h2 op missing payload(s): " + ", ".join(missing_params),
+        )
     try:
         shim = parse_byte_block(params["shim_payload"])
         ud24 = parse_byte_block(params["ud24_payload"])
@@ -1074,61 +1264,68 @@ def apply_legacy_24h2_op(
     if not shim or not ud24 or not popcnt_core or not sse_cores or not ud27_ext:
         return ("error", "legacy_24h2 payloads must be non-empty.")
 
-    pe = legacy_native.PEImage(img.data)
-    build = legacy_native.get_pe_build_number(pe)
-    enable_27h2 = _opt_bool(options, "enable_27h2", False)
+    pe_probe = legacy_native.PEImage(img.data)
+    build = legacy_native.get_pe_build_number(pe_probe)
+    enable_27h2 = _opt_bool(options, "enable_27h2", True)
+    is_27h2 = build >= 29529
     if build and build < 26100:
         return (
             "skipped",
-            f"Build {build} is not a Windows 11 24H2..26H2 kernel; use "
-            "ntoskrnl.cx16 for the older builds.",
+            f"Build {build} is not a Windows 11 24H2+ kernel; use "
+            "ntoskrnl.cx16 for Windows 10 / 11 21H2-23H2 builds.",
         )
-    if build >= 29529 and not enable_27h2:
+    if is_27h2 and not enable_27h2:
         return (
             "error",
-            f"Build {build} is a Win11 27H2+ kernel; pass -O enable_27h2=true "
-            "to apply the dynamic 27H2 legacy layer explicitly.",
+            f"Build {build} is a Win11 27H2+ kernel; enable_27h2=true is required.",
         )
 
-    pop_sites = legacy_native.scan_ring0_popcnt64(pe)
-    if not pop_sites:
+    pw_mode = normalize_prefetchw_mode(options, default="auto")
+    if pw_mode not in PREFETCHW_MODES:
         return (
-            "not_found",
-            "No Ring 0 64-bit POPCNT sites were found; not a 24H2..26H2 kernel "
-            "(or an unexpected build).",
-        )
-
-    raw_missing = options.get("missing")
-    if raw_missing is None:
-        feats = {"cx16", "lahf", "popcnt"}
-    else:
-        feats = {x.strip().lower() for x in str(raw_missing).split(",") if x.strip()}
-    cfg = {
-        "cx16": "cx16" in feats,
-        "lahf": ("lahf" in feats or "lahf_lm" in feats),
-        # The verified .popf PREFETCHW rule handles this separately; the old
-        # monolithic patcher's heuristic scan must not be used here.
-        "prefetchw": False,
-        "popcnt": ("popcnt" in feats or "sse4.2" in feats),
-        "ssse3": "ssse3" in feats,
-        "sse41": ("sse4.1" in feats or "sse41" in feats),
-    }
-    if not (
-        cfg["cx16"]
-        or cfg["lahf"]
-        or cfg["popcnt"]
-        or cfg["ssse3"]
-        or cfg["sse41"]
-    ):
-        return (
-            "skipped",
-            "No legacy 24H2 CPU feature selected (prefetchw is covered by the "
-            "separate verified rule).",
+            "error",
+            f"Unknown prefetchw mode '{pw_mode}' (expected auto, force, or none).",
         )
 
     timer = str(options.get("timer", "hpet")).strip().lower().replace("_", "-")
     if timer not in TIMER_MODES:
         return ("error", f"Unknown timer mode '{timer}'.")
+
+    runtime_cpuid = _opt_bool(options, "runtime_cpuid", True)
+
+    # Scan Capstone-verified PREFETCHW sites BEFORE allocating new caves.
+    pw_rvas: list[int] = []
+    pw_raw_count = 0
+    if pw_mode != "none":
+        try:
+            pw_rvas, pw_raw_count = find_verified_prefetchw_rvas(img)
+        except ImportError:
+            return (
+                "error",
+                "Capstone is required for verified PREFETCHW analysis (`pip install capstone`).",
+            )
+
+    pop_sites = legacy_native.scan_ring0_popcnt64(pe_probe)
+    if not pop_sites:
+        return (
+            "not_found",
+            "No Ring 0 64-bit POPCNT sites were found; not a 24H2+ kernel.",
+        )
+
+    raw_missing = options.get("missing")
+    if raw_missing is None:
+        feats = {"cx16", "lahf", "popcnt", "ssse3", "sse4.1"}
+    else:
+        feats = {x.strip().lower() for x in str(raw_missing).split(",") if x.strip()}
+    cfg = {
+        "cx16": "cx16" in feats,
+        "lahf": ("lahf" in feats or "lahf_lm" in feats),
+        "prefetchw": pw_mode != "none",
+        "popcnt": ("popcnt" in feats or "sse4.2" in feats),
+        "ssse3": ("ssse3" in feats) and is_27h2,
+        "sse41": ("sse4.1" in feats or "sse41" in feats) and is_27h2,
+    }
+
     handler = _opt_int(options, "handler_rva")
     if handler is None:
         handler = _opt_int(options, "ud_rva")
@@ -1140,9 +1337,19 @@ def apply_legacy_24h2_op(
         except Exception:  # noqa: BLE001 - PDB is an optional accelerator
             syms = {}
 
-    # Put the staleness marker after the recovered 24H2 #UD handler.  It is
-    # never executed (the handler ends in a jump) and is present in the image
-    # whenever any of cx16/lahf/popcnt was enabled.
+    runtime_table = RuntimePatchTable() if runtime_cpuid else None
+
+    if pw_mode == "auto" and runtime_table is not None and pw_rvas:
+        runtime_table.add_prefetchw_rvas(MISSING_PREFETCHW, pw_rvas)
+    elif pw_mode != "none" and pw_rvas and (pw_mode == "force" or runtime_table is None):
+        secs = _sections(img)
+        for rva in pw_rvas:
+            off = _rva_to_off(secs, rva)
+            if off is not None:
+                img.data[off + 1] = 0x1F
+                img.data[off + 2] &= 0xC7
+
+    # Put the staleness marker after the 24H2 #UD handler (unreachable bytes).
     legacy_native.set_runtime_blobs(
         shim,
         ud24 + LEGACY24_MAGIC,
@@ -1150,124 +1357,55 @@ def apply_legacy_24h2_op(
         sse_cores + LEGACY24_MAGIC,
         ud27_ext,
     )
+    pe = legacy_native.PEImage(img.data)
     try:
         res = legacy_native.patch_24h2_26h2_kernel(
-            pe, pop_sites, timer, handler, cfg, syms
+            pe,
+            pop_sites,
+            timer,
+            handler,
+            cfg,
+            syms,
+            runtime_table=runtime_table,
+            is_27h2=is_27h2,
         )
     except Exception as exc:  # noqa: BLE001
+        img.reload()
         return ("error", f"Legacy 24H2 patch failed: {exc}")
+
+    # Synchronize outer PEImage with any section additions/expansions performed by legacy_native
+    img.reload()
+
     if LEGACY24_MAGIC not in img.data:
         return ("error", "Legacy 24H2 patch did not install its marker.")
 
-    notes = res.get("extra", [])
+    notes = list(res.get("extra", []))
+    if pw_mode == "none":
+        notes.append("PREFETCHW: skipped (prefetchw=none)")
+    elif pw_rvas:
+        notes.append(
+            f"PREFETCHW ({pw_mode}): {len(pw_rvas)} verified site(s) "
+            f"({pw_raw_count - len(pw_rvas)} data/mid-insn skipped)"
+        )
+
+    if runtime_table is not None and not runtime_table.is_empty:
+        disp_rva, disp_sec = install_runtime_cpuid_dispatcher(
+            img, runtime_table, params, section_name=b".wpop"
+        )
+        if disp_rva is None:
+            return ("error", disp_sec)
+        notes.append(
+            f"Runtime CPUID dispatcher in {disp_sec} @ 0x{disp_rva:X} "
+            f"(active_mask=0x{runtime_table.active_mask:04X}, "
+            f"{runtime_table.write_count} patch records, "
+            f"{runtime_table.prefetchw_count} PREFETCHW sites)"
+        )
+
     msg = (
-        f"Win11 24H2..26H2 legacy CPU bundle: {res.get('cx_patched', 0)} CX16 "
+        f"Win11 24H2..27H2 legacy CPU bundle: {res.get('cx_patched', 0)} CX16 "
         f"site(s), {len(pop_sites)} POPCNT site(s), UD handler at "
         f"0x{res.get('ud_rva', 0):X}, #UD target 0x{res.get('ki_ud_rva', 0):X}"
     )
     if notes:
         msg += "; " + "; ".join(notes)
     return ("patched", msg)
-
-
-def apply_ssse3_sse41_27h2_op(
-    img: PEImage, params: dict[str, Any], options: dict[str, Any]
-) -> tuple[str, str]:
-    """Install the recovered Windows 11 27H2 build 29712 SSSE3/SSE4.1 stubs."""
-    if "stub_blob" not in params or "sites" not in params:
-        return ("error", "ssse3_sse41_27h2 op requires stub_blob and sites params.")
-    try:
-        blob = parse_byte_block(params["stub_blob"])
-        sites = list(params["sites"])
-        expected_build = int(params.get("build", 29712))
-    except Exception as exc:  # noqa: BLE001
-        return ("error", f"ssse3_sse41_27h2 params parse failed: {exc}")
-
-    build = legacy_native.get_pe_build_number(legacy_native.PEImage(img.data))
-    if expected_build and build and build != expected_build:
-        return (
-            "skipped",
-            f"SSSE3/SSE4.1 stubs are build-specific to {expected_build}; "
-            f"this kernel reports build {build}.",
-        )
-
-    secs = _sections(img)
-    blob_cursor = 0
-    patched = 0
-    already = 0
-    for index, site in enumerate(sites):
-        try:
-            stub_rva = int(site["stub"])
-            stub_size = int(site["size"])
-            site_rva = int(site["site"])
-            site_size = int(site["site_size"])
-        except Exception as exc:  # noqa: BLE001
-            return ("error", f"ssse3_sse41_27h2 site {index} is malformed: {exc}")
-        if stub_size <= 0 or site_size < 5:
-            return ("error", f"ssse3_sse41_27h2 site {index} has invalid sizes.")
-        if blob_cursor + stub_size > len(blob):
-            return ("error", "ssse3_sse41_27h2 stub_blob is too short for sites.")
-        stub = bytearray(blob[blob_cursor : blob_cursor + stub_size])
-        blob_cursor += stub_size
-
-        ph = stub.find(b"\x44\x33\x22\x11")
-        if ph < 0 or stub.find(b"\x44\x33\x22\x11", ph + 1) != -1:
-            return (
-                "error",
-                f"ssse3_sse41_27h2 stub {index} must contain exactly one rel32 placeholder.",
-            )
-
-        stub_off = _rva_to_off(secs, stub_rva)
-        site_off = _rva_to_off(secs, site_rva)
-        stub_sec = _section_for_rva(secs, stub_rva)
-        site_sec = _section_for_rva(secs, site_rva)
-        if stub_off is None or site_off is None or stub_sec is None or site_sec is None:
-            return (
-                "error",
-                f"ssse3_sse41_27h2 site {index} RVA is not mapped: stub "
-                f"0x{stub_rva:X}, site 0x{site_rva:X}.",
-            )
-        if not (stub_sec["chars"] & IMAGE_SCN_MEM_EXECUTE) or not (
-            site_sec["chars"] & IMAGE_SCN_MEM_EXECUTE
-        ):
-            return (
-                "error",
-                f"ssse3_sse41_27h2 site {index} is not in an executable section.",
-            )
-
-        # Already redirected?  (The jump target must be our stub exactly.)
-        if img.data[site_off] == 0xE9:
-            rel = struct.unpack_from("<i", img.data, site_off + 1)[0]
-            if (site_rva + 5 + rel) & 0xFFFFFFFF == stub_rva:
-                already += 1
-                continue
-
-        # The stub ends in `jmp rel32`; return to the byte immediately after
-        # the original instruction at the site.
-        struct.pack_into("<i", stub, ph, (site_rva + site_size) - (stub_rva + stub_size))
-        img.data[stub_off : stub_off + stub_size] = stub
-
-        rel_site = stub_rva - (site_rva + 5)
-        img.data[site_off] = 0xE9
-        struct.pack_into("<i", img.data, site_off + 1, rel_site)
-        for k in range(5, site_size):
-            img.data[site_off + k] = 0x90
-        patched += 1
-
-    if blob_cursor != len(blob):
-        return (
-            "error",
-            f"ssse3_sse41_27h2 stub_blob has {len(blob) - blob_cursor} unused bytes.",
-        )
-    if patched == 0 and already:
-        return (
-            "already_patched",
-            f"SSSE3/SSE4.1 29712 stubs: {already} site(s) already redirected.",
-        )
-    if patched:
-        return (
-            "patched",
-            f"SSSE3/SSE4.1 29712 stubs: {patched} site(s) patched, "
-            f"{already} already patched.",
-        )
-    return ("not_found", "SSSE3/SSE4.1 29712: no site was patched.")

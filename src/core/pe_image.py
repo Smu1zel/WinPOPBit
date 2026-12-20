@@ -25,6 +25,7 @@ MACHINE_AMD64 = 0x8664
 
 IMAGE_SCN_CNT_CODE = 0x00000020
 IMAGE_SCN_MEM_DISCARDABLE = 0x02000000
+IMAGE_SCN_MEM_NOT_PAGED = 0x08000000
 IMAGE_SCN_MEM_EXECUTE = 0x20000000
 IMAGE_SCN_MEM_READ = 0x40000000
 
@@ -147,6 +148,23 @@ class PEImage:
 
     def offset_to_rva(self, offset: int) -> int:
         return self.pe.get_rva_from_offset(offset)
+
+    def reload(self) -> None:
+        """Re-parses `self.pe` from `self.data` after structural header/section edits."""
+        if self.pe is not None:
+            self.pe.close()
+        self.pe = pefile.PE(data=bytes(self.data), fast_load=True)
+        self._exports = None
+        self._imports_parsed = False
+        self._pdata = None
+
+    def set_entrypoint_rva(self, new_rva: int) -> int:
+        """Updates `OptionalHeader.AddressOfEntryPoint` and returns the previous RVA."""
+        old_rva = int(self.pe.OPTIONAL_HEADER.AddressOfEntryPoint)
+        opt_off = self.pe.OPTIONAL_HEADER.get_file_offset()
+        struct.pack_into("<I", self.data, opt_off + 16, int(new_rva) & 0xFFFFFFFF)
+        self.pe.OPTIONAL_HEADER.AddressOfEntryPoint = int(new_rva) & 0xFFFFFFFF
+        return old_rva
 
     def entrypoint_rva(self) -> int:
         return self.pe.OPTIONAL_HEADER.AddressOfEntryPoint
@@ -603,7 +621,10 @@ class PEImage:
 
         sec_name_8 = section_name[:8].ljust(8, b"\x00")
         characteristics = (
-            IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ
+            IMAGE_SCN_CNT_CODE
+            | IMAGE_SCN_MEM_EXECUTE
+            | IMAGE_SCN_MEM_READ
+            | IMAGE_SCN_MEM_NOT_PAGED
         )
         hdr = struct.pack(
             "<8sIIIIIIHHI",
@@ -626,6 +647,7 @@ class PEImage:
         )
         opt_off = self.pe.OPTIONAL_HEADER.get_file_offset()
         struct.pack_into("<I", self.data, opt_off + 56, new_size_of_image)
+        self.reload()
 
         return (None, new_raw_ptr, new_va, section_name.decode("latin1"))
 

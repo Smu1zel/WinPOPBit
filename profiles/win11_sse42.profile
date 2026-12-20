@@ -1,12 +1,16 @@
-# Windows 11 24H2+ SSE4.2 Bypass Profile (AMD Phenom II / Athlon II / K10)
-# Extends _base_win11.profile and adds the 23H2 replacement DLLs required on
-# CPUs that lack SSE4.1 (WindowsCodecs.dll and msxml6.dll).
+# Windows 11 24H2..27H2 Unified Unsupported CPU Profile
+# Covers AMD Phenom II / Athlon II (K10), Core 2, early Athlon 64 (K8), and
+# Pentium 4 Prescott / Pentium D Smithfield in one ISO.
+#
+# Extends _base_win11.profile (runtime CPUID-gated emulation so CPUs with native
+# PREFETCHW / CMPXCHG16B / POPCNT / LAHF run at full native speed) and adds the
+# 23H2 replacement DLLs required on CPUs lacking SSE4.1.
 
 profile_version = 1
 id              = "win11_sse42"
-title           = "Windows 11 24H2+  -  SSE4.2 bypass (AMD Phenom II / Athlon II / K10)"
-summary         = "Full Windows 11 24H2+ SSE4.2 & Setup bypass with 23H2 SSE4.1-free DLL replacements."
-notes           = "Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\\."
+title           = "Windows 11 24H2+  -  Unsupported CPU bypass (K10, Core 2, Athlon 64, P4)"
+summary         = "Unified Windows 11 24H2..27H2 bypass with runtime CPUID-gated emulation and 23H2 SSE4.1-free DLLs."
+notes           = "Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\\. Use --timer 8254|apic for no-HPET boards and --prefetchw auto|force|none to control PREFETCHW handling."
 order           = 10
 extends         = "_base_win11.profile"
 

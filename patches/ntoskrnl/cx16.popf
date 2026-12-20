@@ -148,15 +148,18 @@ option   = "emulate_cx16"
 enabled  = true
 required = false
 applies  = "Windows 10 / 11 x64 ntoskrnl.exe"
-source   = "patches/asm/cx16_shim_x64.s, patches/asm/cx16_tramp_x64.s, patches/asm/lahf_stub_x64.s"
+source   = "patches/asm/cx16_shim_x64.s, patches/asm/cx16_tramp_x64.s, patches/asm/lahf_stub_x64.s, patches/asm/cpuid_patch_dispatcher_x64.s"
 why = """
-All `lock cmpxchg16b` instructions in executable sections are redirected to a
-small per-addressing-form thunk that calls the shared 128-bit CAS worker.  The
-KiInvalidOpcodeFault handler is hooked by a trampoline so user-mode #UDs for
-CMPXCHG16B, LAHF, and SAHF are emulated as well.  The shim preserves flags
-including the original failure-path RDX:RAX reload and uses a re-entrant
-per-CPU spinlock.  A fresh executable cave (or a .text tail cave when large
-enough) is allocated automatically; no hardcoded RVAs or blob paths are needed.
+All `lock cmpxchg16b` instructions in executable sections are wired to a
+per-addressing-form thunk calling the shared 128-bit CAS worker, and
+KiInvalidOpcodeFault is wired to a trampoline so user-mode #UDs for CMPXCHG16B,
+LAHF, SAHF, and PREFETCHW are emulated.
+
+By default (`runtime_cpuid=true`), the redirects and #UD hook are installed via
+the boot-time CPUID dispatcher at AddressOfEntryPoint: CPUs advertising native
+CMPXCHG16B (`CPUID.01h:ECX[13]`), LAHF_LM (`CPUID.80000001h:ECX[0]`), and
+PREFETCHW (`CPUID.80000001h:ECX[8]`) disable the corresponding workarounds and
+execute native hardware instructions with zero overhead.
 """
 op = "kernel_cx16_emulation"
 
@@ -226,5 +229,42 @@ tramp_fixups = [
   { offset = 0x49, kind = "rel32", target = "@r10" },
   { offset = 0xBF, kind = "rel32", target = "@lahf" },
   { offset = 0xF7, kind = "rel32", target = "@back" },
+]
+# END GENERATED
+# @popf-asm: patches/asm/cpuid_patch_dispatcher_x64.s arch=64 key=dispatcher_payload fixups=true fixups_key=dispatcher_fixups
+# BEGIN GENERATED
+dispatcher_payload = """
+  9C 50 53 51 52 56 57 41 50 41 51 41 52 41 53 41
+  54 45 31 E4 45 31 C9 31 C0 0F A2 41 89 C0 81 FB
+  41 75 74 68 75 16 81 FA 65 6E 74 69 75 0E 81 F9
+  63 41 4D 44 75 06 41 B9 01 00 00 00 41 83 F8 01
+  72 55 B8 01 00 00 00 0F A2 0F BA E1 0D 72 04 41
+  83 CC 02 0F BA E1 17 72 04 41 83 CC 08 0F BA E1
+  09 72 04 41 83 CC 10 0F BA E1 13 72 04 41 83 CC
+  20 0F BA E1 14 72 04 41 83 CC 40 0F BA E1 1A 72
+  07 41 81 CC 80 00 00 00 0F BA E1 1E 72 10 41 81
+  CC 00 01 00 00 EB 07 41 81 CC FA 01 00 00 41 83
+  F8 07 72 0F B8 07 00 00 00 31 C9 0F A2 0F BA E1
+  07 72 07 41 81 CC 00 02 00 00 B8 00 00 00 80 0F
+  A2 3D 01 00 00 80 72 2F B8 01 00 00 80 0F A2 0F
+  BA E1 08 72 04 41 83 CC 01 0F BA E1 00 72 04 41
+  83 CC 04 45 85 C9 74 1F 0F BA E1 02 72 19 41 81
+  CC 00 04 00 00 EB 10 41 83 CC 05 45 85 C9 74 07
+  41 81 CC 00 04 00 00 48 8D 35 00 00 00 00 44 85
+  26 0F 84 8E 00 00 00 48 8D 1D E2 FE FF FF 8B 46
+  04 48 29 C3 48 83 C6 08 FA 41 0F 20 C2 4C 89 D0
+  48 0F BA F0 10 0F 22 C0 FC 0F B7 06 85 C0 74 5D
+  0F B6 4E 02 80 F9 00 74 07 80 F9 02 74 21 EB 4D
+  0F B6 56 03 8B 7E 04 48 83 C6 08 41 85 C4 74 0A
+  48 01 DF 48 89 D1 F3 A4 EB CF 48 01 D6 EB CA 0F
+  B7 56 04 48 83 C6 08 41 85 C4 74 18 85 D2 74 B9
+  8B 3E 48 83 C6 04 C6 44 3B 01 1F 80 64 3B 02 C7
+  FF CA EB E8 48 C1 E2 02 48 01 D6 EB 9C 41 0F 22
+  C2 31 C0 0F A2 41 5C 41 5B 41 5A 41 59 41 58 5F
+  5E 5A 59 5B 58 9D E9 00 00 00 00
+"""
+dispatcher_fixups = [
+  { offset = 0x10A, kind = "rel32", target = "@table" },
+  { offset = 0x1B7, kind = "rel32", target = "@orig_ep" },
 ]
 # END GENERATED

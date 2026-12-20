@@ -2,8 +2,11 @@
 
 A handful of legacy-CPU patches need names that move between Windows builds
 (``KiInvalidOpcodeFault``, ``KiSetFeatureBits``, ``KiInitializeXSave``, ...).
-Rather than hardcoding RVAs, this module downloads the matching PDB (identified
-by the image's RSDS record) and asks ``dbghelp.dll`` for the public symbols.
+Rather than hardcoding RVAs, this module checks local caches or downloads the
+matching PDB (identified by the image's RSDS record) via WinPOPBit's
+``urlopen_verified`` helper (Windows 7 ROOT-store TLS compatible), then extracts
+public symbols via a pure-Python MSF 7.00 parser (with ``dbghelp.dll`` fallback
+on Windows if needed).
 
 The resulting mapping is cached on the :class:`PEImage` instance so several
 ``.popf`` operations can share one lookup.
@@ -18,9 +21,32 @@ import os
 import struct
 import urllib.request
 
+from ..utils import urlopen_verified
+
 SYMBOL_SERVER = "https://msdl.microsoft.com/download/symbols"
 _CACHE = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "winpopbit-symbols"
+)
+
+# Public kernel symbols used across WinPOPBit legacy-CPU and timer passes.
+TARGET_SYMBOLS = frozenset(
+    {
+        "KiInvalidOpcodeFault",
+        "KiCpuFeatureTable",
+        "KiSetFeatureBits",
+        "KiInitializeXSave",
+        "KiInitializeKernelShadowStacks",
+        "KiIsKvaShadowDisabled",
+        "HalpHpetDiscover",
+        "HalpApicTimerIsInvariant",
+        "HalProcessorIdle",
+        "HalpTimerRegister",
+        "HalpHvWatchdogDiscover",
+        "HalpHvWatchdogInit",
+        "HalpHvWatchdogStop",
+        "HalpHvWatchdogArm",
+        "HalpHvTimerAcknowledgeInterrupt",
+    }
 )
 
 
@@ -50,52 +76,144 @@ def pdb_identity(img):
             break
         typ = struct.unpack_from("<I", data, o + 12)[0]
         ptr = struct.unpack_from("<I", data, o + 24)[0]
-        if typ != 2 or data[ptr : ptr + 4] != b"RSDS":
+        if typ != 2 or ptr + 25 > len(data) or data[ptr : ptr + 4] != b"RSDS":
             continue
         guid = data[ptr + 4 : ptr + 20]
         age = struct.unpack_from("<I", data, ptr + 20)[0]
-        name = data[ptr + 24 : ptr + 24 + 48].split(b"\x00")[0].decode("latin1")
-        d1, = struct.unpack_from("<I", guid, 0)
-        d2, = struct.unpack_from("<H", guid, 4)
-        d3, = struct.unpack_from("<H", guid, 6)
+        name = data[ptr + 24 : ptr + 24 + 64].split(b"\x00", 1)[0].decode("latin1")
+        name = os.path.basename(name)
+        (d1,) = struct.unpack_from("<I", guid, 0)
+        (d2,) = struct.unpack_from("<H", guid, 4)
+        (d3,) = struct.unpack_from("<H", guid, 6)
         g = "%08X%04X%04X%s" % (d1, d2, d3, guid[8:].hex().upper())
         return name, g, age
     return None
 
 
-def download_symbols(img, cache_dir=_CACHE, timeout=120, verbose=False):
+def _find_cached_pdb(name: str, sig: str, cache_dir: str) -> str | None:
+    roots = [cache_dir]
+    env_sym = os.environ.get("_NT_SYMBOL_PATH", "")
+    for part in env_sym.split(";"):
+        for sub in part.split("*"):
+            if sub and not sub.lower().startswith(("srv", "http")):
+                roots.append(sub)
+    roots.append(r"C:\Symbols")
+
+    for root in roots:
+        for variant in (sig, sig.lower()):
+            cand = os.path.join(root, name, variant, name)
+            if os.path.isfile(cand):
+                return cand
+    return None
+
+
+def download_symbols(img, cache_dir=_CACHE, timeout=30, verbose=False):
     """Fetch the PDB for ``img``. Returns the local path or None."""
-    path = getattr(img, "path", None)
-    if not path:
-        return None
     ident = pdb_identity(img)
     if not ident:
         return None
     name, guid, age = ident
-    dst_dir = os.path.join(cache_dir, name, guid + "%X" % age)
+    sig = f"{guid}{age:X}"
+    cached = _find_cached_pdb(name, sig, cache_dir)
+    if cached:
+        return cached
+
+    dst_dir = os.path.join(cache_dir, name, sig)
     dst = os.path.join(dst_dir, name)
-    if os.path.exists(dst):
-        return dst
     os.makedirs(dst_dir, exist_ok=True)
-    url = "%s/%s/%s%X/%s" % (SYMBOL_SERVER, name, guid, age, name)
+    url = f"{SYMBOL_SERVER}/{name}/{sig}/{name}"
     if verbose:
-        print("[*] downloading %s" % url)
+        print(f"[*] downloading {url}")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Microsoft-Symbol-Server/10.0"}
+    )
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as r:
+            with urlopen_verified(req, timeout=timeout) as r:
                 blob = r.read()
             with open(dst, "wb") as f:
                 f.write(blob)
             return dst
         except Exception as e:  # noqa: BLE001 - network failures are retried
             if verbose:
-                print("[-] symbol download attempt %d failed: %s" % (attempt + 1, e))
+                print(f"[-] symbol download attempt {attempt + 1} failed: {e}")
     return None
 
 
-def _enum_symbols(exe_path, pdb_path):
+def parse_pdb_publics(
+    pdb_bytes: bytes, img, wanted: frozenset[str] | set[str] | None = None
+) -> dict[str, int]:
+    """Pure-Python MSF 7.00 PDB public symbol (S_PUB32) -> PE RVA parser."""
+    msf_magic = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00"
+    if not pdb_bytes.startswith(msf_magic) or len(pdb_bytes) < 0x38:
+        raise ValueError("Invalid PDB MSF 7.00 header")
+    page_sz, _fbm, _num_pages, dir_sz, _res, root_map_pg = struct.unpack_from(
+        "<IIIIII", pdb_bytes, 0x20
+    )
+
+    def read_stream_by_pages(pages, total_sz):
+        out = bytearray()
+        rem = total_sz
+        for pg in pages:
+            take = min(page_sz, rem)
+            off = pg * page_sz
+            out.extend(pdb_bytes[off : off + take])
+            rem -= take
+            if rem <= 0:
+                break
+        return bytes(out)
+
+    n_dir_pages = (dir_sz + page_sz - 1) // page_sz
+    root_map_off = root_map_pg * page_sz
+    dir_pages = struct.unpack_from(f"<{n_dir_pages}I", pdb_bytes, root_map_off)
+    dir_bytes = read_stream_by_pages(dir_pages, dir_sz)
+
+    num_streams = struct.unpack_from("<I", dir_bytes, 0)[0]
+    sizes = struct.unpack_from(f"<{num_streams}I", dir_bytes, 4)
+    pos = 4 + num_streams * 4
+    streams = []
+    for sz in sizes:
+        if sz == 0xFFFFFFFF or sz == 0:
+            streams.append((0, ()))
+        else:
+            np = (sz + page_sz - 1) // page_sz
+            pgs = struct.unpack_from(f"<{np}I", dir_bytes, pos)
+            pos += np * 4
+            streams.append((sz, pgs))
+
+    if len(streams) <= 3 or streams[3][0] < 24:
+        raise ValueError("PDB missing DBI stream")
+    dbi = read_stream_by_pages(streams[3][1], streams[3][0])
+    sym_rec_stream = struct.unpack_from("<H", dbi, 20)[0]
+    if sym_rec_stream == 0xFFFF or sym_rec_stream >= len(streams):
+        raise ValueError("PDB missing SymRecordStream")
+    sym_data = read_stream_by_pages(
+        streams[sym_rec_stream][1], streams[sym_rec_stream][0]
+    )
+
+    sections = img.sections
+    found: dict[str, int] = {}
+    i = 0
+    n = len(sym_data)
+    while i + 4 <= n:
+        rec_len, rec_typ = struct.unpack_from("<HH", sym_data, i)
+        if rec_len < 2 or i + 2 + rec_len > n:
+            break
+        if rec_typ == 0x110E and rec_len >= 13:  # S_PUB32
+            _flags, seg_off, seg_idx = struct.unpack_from("<IIH", sym_data, i + 4)
+            raw_name = sym_data[i + 14 : i + 2 + rec_len].split(b"\x00", 1)[0]
+            name = raw_name.decode("utf-8", errors="ignore")
+            if (wanted is None or name in wanted) and 1 <= seg_idx <= len(sections):
+                found[name] = sections[seg_idx - 1].VirtualAddress + seg_off
+                if wanted is not None and len(found) == len(wanted):
+                    break
+        i += 2 + rec_len
+    return found
+
+
+def _enum_symbols_dbghelp(exe_path: str, pdb_path: str) -> dict[str, int]:
     """Enumerate public function symbols using the Windows dbghelp API."""
-    if os.name != "nt":
+    if os.name != "nt" or not exe_path:
         return {}
     import ctypes
     import ctypes.wintypes as wt
@@ -104,8 +222,6 @@ def _enum_symbols(exe_path, pdb_path):
     hproc = ctypes.c_void_p(-1)  # (HANDLE)-1, current process
     base = 0x180000000
 
-    # dbghelp looks for <search>\<pdb>\<guid><age>\<pdb>, exactly the layout
-    # download_symbols() creates - no symsrv.dll is needed.
     search = os.path.dirname(os.path.dirname(os.path.dirname(pdb_path)))
     dbghelp.SymSetOptions(0x2 | 0x400)  # UNDNAME | AUTO_PUBLICS
     if not dbghelp.SymInitializeW(hproc, search, False):
@@ -117,8 +233,10 @@ def _enum_symbols(exe_path, pdb_path):
         if not loaded:
             return {}
 
-        result = {}
-        CB = ctypes.WINFUNCTYPE(wt.BOOL, ctypes.c_void_p, wt.ULONG, ctypes.c_void_p)
+        result: dict[str, int] = {}
+        cb_type = ctypes.WINFUNCTYPE(
+            wt.BOOL, ctypes.c_void_p, wt.ULONG, ctypes.c_void_p
+        )
 
         def cb(sym_info, size, ctx):
             try:
@@ -131,26 +249,33 @@ def _enum_symbols(exe_path, pdb_path):
                 pass
             return True
 
-        dbghelp.SymEnumSymbolsW(hproc, ctypes.c_ulonglong(base), None, CB(cb), 0)
+        dbghelp.SymEnumSymbolsW(hproc, ctypes.c_ulonglong(base), None, cb_type(cb), 0)
         return result
     finally:
         dbghelp.SymCleanup(hproc)
 
 
-def resolve(img, cache_dir=_CACHE, verbose=False):
+def resolve(img, cache_dir=_CACHE, verbose=False) -> dict[str, int]:
     """Return ``{symbol_name: rva}`` for ``img``, downloading its PDB if needed."""
     if hasattr(img, "_winpopbit_symbols"):
         return img._winpopbit_symbols
-    path = getattr(img, "path", None)
-    if not path or os.name != "nt":
-        syms = {}
-    else:
-        pdb = download_symbols(img, cache_dir, verbose=verbose)
-        syms = _enum_symbols(path, pdb) if pdb else {}
+
+    syms: dict[str, int] = {}
+    pdb = download_symbols(img, cache_dir, verbose=verbose)
+    if pdb:
+        try:
+            with open(pdb, "rb") as f:
+                syms = parse_pdb_publics(f.read(), img, wanted=TARGET_SYMBOLS)
+        except Exception:
+            syms = {}
+        if not syms:
+            path = getattr(img, "path", None)
+            if path:
+                syms = _enum_symbols_dbghelp(path, pdb)
         if verbose:
-            if pdb:
-                print("[*] %d symbols from %s" % (len(syms), os.path.basename(pdb)))
-            else:
-                print("[-] no PDB available; symbol-derived offsets will be missing")
+            print(f"[*] {len(syms)} symbols from {os.path.basename(pdb)}")
+    elif verbose:
+        print("[-] no PDB available; symbol-derived offsets will be missing")
+
     img._winpopbit_symbols = syms
     return syms
