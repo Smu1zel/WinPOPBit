@@ -292,6 +292,28 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                 img.data,
             )
 
+    def test_27h2_sse_cave_two_pass_sizing_never_overflows(self):
+        """Regression test for Build 29728 27H2 SSE cave overflow when thunks exceed 32B."""
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        from src.core.pattern import parse_byte_block
+
+        sse_cores = parse_byte_block(rule.params["sse_cores_payload"])
+        legacy_native.set_runtime_blobs(b"\x90", b"\x90", b"\x90", sse_cores, b"\x90")
+
+        # 20 PBLENDVB xmm15, [rsp+0x100], xmm0 (each thunk is ~49 bytes, > old 32B estimate)
+        pblendvb_mem = bytes.fromhex("66440f3810bc2400010000")
+        text = pblendvb_mem * 20 + b"\xc3"
+        pe_bytes = _make_x64_pe(text, text_vsize=len(text), text_raw_size=0x400)
+        pe = legacy_native.PEImage(pe_bytes)
+        rt = legacy_native.RuntimePatchTable()
+        notes = legacy_native.patch_27h2_ssse3_sse41(
+            pe, need_ssse3=True, need_sse41=True, runtime_table=rt
+        )
+        self.assertTrue(any("PBLENDVB=20" in n for n in notes), notes)
+        self.assertEqual(rt.write_count, 20)
+        self.assertEqual(rt.active_mask, legacy_native.MISSING_SSE41)
+
 
 if __name__ == "__main__":
     unittest.main()

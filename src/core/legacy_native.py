@@ -1147,17 +1147,31 @@ def patch_27h2_ssse3_sse41(
                             continue
             p += 1
 
-    # 3. Allocate one non-paged cave for cores + thunks + CPUID 0x0A guard
-    est_sz = len(SSE_CORES_27H2) + 0x40 + len(sites) * 32
-    if sites or need_ssse3:
-        cave_rva, cave_off, cave_sec = pe.find_or_alloc_exec_cave(
-            est_sz, ["DRVPRX", "fothk", "INITKDBG", "FREDCODE", "KVASCODE", ".text"]
+    # 3. Two-pass exact sizing: build once at cave_rva=0 to measure exact byte size,
+    #    allocate the non-paged cave, then rebuild with final cave_rva relocations.
+    pagelk = pe.get_section("PAGELK")
+    rva0a: int | None = None
+    if pagelk:
+        pk_s, pk_e = pagelk["roff"], pagelk["roff"] + min(
+            pagelk["vsz"], pagelk["rsz"]
         )
+        k0a = pe.data.find(bytes.fromhex("33c9b80a0000000fa2"), pk_s, pk_e)
+        if k0a != -1:
+            rva0a = pagelk["rva"] + (k0a - pk_s)
+
+    def _build_sse_cave(
+        cave_rva: int,
+    ) -> tuple[
+        bytearray,
+        list[tuple[int, int, int, bytes]],
+        dict[str, int],
+        int | None,
+    ]:
         buf = bytearray(SSE_CORES_27H2)
         while len(buf) % 16:
             buf.append(0xCC)
         core_base = cave_rva
-
+        site_patches: list[tuple[int, int, int, bytes]] = []
         counts = {
             "PSHUFB": 0,
             "PMADDUBSW": 0,
@@ -1327,36 +1341,42 @@ def patch_27h2_ssse3_sse41(
                 + struct.pack("<i", th_rva - (site_rva + 5))
                 + b"\x90" * (info["len"] - 5)
             )
+            site_patches.append((site_mask, site_off, site_rva, call_patch))
+
+        g_rva: int | None = None
+        if rva0a is not None:
+            g_rva = cave_rva + len(buf)
+            g = bytearray.fromhex("31c00fa283f80a720e31c9b80a0000000fa2")
+            g.extend(b"\xe9" + struct.pack("<i", (rva0a + 9) - (g_rva + len(g) + 5)))
+            g.extend(bytes.fromhex("31c031db31c931d2"))
+            g.extend(b"\xe9" + struct.pack("<i", (rva0a + 9) - (g_rva + len(g) + 5)))
+            buf.extend(g)
+
+        return buf, site_patches, counts, g_rva
+
+    if sites or need_ssse3:
+        probe_buf, _, _, _ = _build_sse_cave(0)
+        cave_rva, cave_off, cave_sec = pe.find_or_alloc_exec_cave(
+            len(probe_buf), ["DRVPRX", "fothk", "INITKDBG", "FREDCODE", "KVASCODE", ".text"]
+        )
+        buf, site_patches, counts, g_rva = _build_sse_cave(cave_rva)
+        assert len(buf) == len(probe_buf), (
+            f"27H2 SSE cave size mismatch: {len(buf)} != {len(probe_buf)}"
+        )
+        pe.data[cave_off : cave_off + len(buf)] = buf
+
+        for site_mask, site_off, site_rva, call_patch in site_patches:
             _emit_or_defer(pe, runtime_table, site_mask, site_off, site_rva, call_patch)
 
-        # 4. CPUID 0x0A leaf guard in PAGELK (already dynamic at runtime)
-        pagelk = pe.get_section("PAGELK")
-        if pagelk:
-            pk_s, pk_e = pagelk["roff"], pagelk["roff"] + min(
-                pagelk["vsz"], pagelk["rsz"]
+        if rva0a is not None and g_rva is not None:
+            k0a_off = pe.rva_to_off(rva0a)
+            pe.data[k0a_off : k0a_off + 9] = (
+                b"\xe9" + struct.pack("<i", g_rva - (rva0a + 5)) + b"\x90" * 4
             )
-            k0a = pe.data.find(bytes.fromhex("33c9b80a0000000fa2"), pk_s, pk_e)
-            if k0a != -1:
-                rva0a = pagelk["rva"] + (k0a - pk_s)
-                g_rva = cave_rva + len(buf)
-                g = bytearray.fromhex("31c00fa283f80a720e31c9b80a0000000fa2")
-                g.extend(
-                    b"\xe9" + struct.pack("<i", (rva0a + 9) - (g_rva + len(g) + 5))
-                )
-                g.extend(bytes.fromhex("31c031db31c931d2"))
-                g.extend(
-                    b"\xe9" + struct.pack("<i", (rva0a + 9) - (g_rva + len(g) + 5))
-                )
-                buf.extend(g)
-                pe.data[k0a : k0a + 9] = (
-                    b"\xe9" + struct.pack("<i", g_rva - (rva0a + 5)) + b"\x90" * 4
-                )
-                notes.append(
-                    f"27H2 CPUID 0x0A leaf guard @ RVA 0x{rva0a:08X} -> 0x{g_rva:08X}"
-                )
+            notes.append(
+                f"27H2 CPUID 0x0A leaf guard @ RVA 0x{rva0a:08X} -> 0x{g_rva:08X}"
+            )
 
-        assert len(buf) <= est_sz, f"27H2 SSE cave overflow: {len(buf)} > {est_sz}"
-        pe.data[cave_off : cave_off + len(buf)] = buf
         summary = ", ".join(f"{k}={v}" for k, v in counts.items() if v)
         if summary:
             notes.append(
