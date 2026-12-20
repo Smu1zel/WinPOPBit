@@ -7,7 +7,7 @@ profile_version = 1
 id              = "win10_x64_legacy"
 title           = "Windows 10 / 11 (21H2-23H2) x64  -  Legacy CPU (Pentium 4, early Athlon 64)"
 summary         = "Runtime CPUID-gated CMPXCHG16B/LAHF/PREFETCHW emulation and boot-integrity bypass for Windows 10 x64 & Win11 21H2-23H2."
-notes           = "For Windows 10 x64 (1507-22H2) and Win11 21H2-23H2. Uses runtime CPUID gating; use --prefetchw auto|force|none to control PREFETCHW handling."
+notes           = "For Windows 10 x64 (1507-22H2) and Windows 11 21H2-23H2 on CPUs lacking CMPXCHG16B/LAHF/PREFETCHW."
 order           = 30
 
 # ---------------------------------------------------------------------------

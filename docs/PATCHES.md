@@ -6,9 +6,9 @@
 
 | Profile ID | File | Summary | Notes |
 | --- | --- | --- | --- |
-| `win11_sse42` | [`profiles/win11_sse42.profile`](../profiles/win11_sse42.profile) | Unified Windows 11 24H2..27H2 bypass with runtime CPUID-gated emulation and 23H2 SSE4.1-free DLLs. | Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\. Use --timer 8254|apic for no-HPET boards and --prefetchw auto|force|none to control PREFETCHW handling. |
-| `win11_via_u3xxx` | [`profiles/win11_via_u3xxx.profile`](../profiles/win11_via_u3xxx.profile) | Windows 11 24H2..27H2 runtime CPUID-gated bypass with zero replacement DLLs. | SSE4.1 is present, so no replacement DLLs are needed. Use --timer or --prefetchw to override defaults if needed. |
-| `win10_x64_legacy` | [`profiles/win10_x64_legacy.profile`](../profiles/win10_x64_legacy.profile) | Runtime CPUID-gated CMPXCHG16B/LAHF/PREFETCHW emulation and boot-integrity bypass for Windows 10 x64 & Win11 21H2-23H2. | For Windows 10 x64 (1507-22H2) and Win11 21H2-23H2. Uses runtime CPUID gating; use --prefetchw auto|force|none to control PREFETCHW handling. |
+| `win11_sse42` | [`profiles/win11_sse42.profile`](../profiles/win11_sse42.profile) | Unified Windows 11 24H2..27H2 bypass with runtime CPUID-gated emulation and 23H2 SSE4.1-free DLLs. | Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\. |
+| `win11_via_u3xxx` | [`profiles/win11_via_u3xxx.profile`](../profiles/win11_via_u3xxx.profile) | Windows 11 24H2..27H2 runtime CPUID-gated bypass with zero replacement DLLs. | SSE4.1 is present, so no replacement DLLs are needed. |
+| `win10_x64_legacy` | [`profiles/win10_x64_legacy.profile`](../profiles/win10_x64_legacy.profile) | Runtime CPUID-gated CMPXCHG16B/LAHF/PREFETCHW emulation and boot-integrity bypass for Windows 10 x64 & Win11 21H2-23H2. | For Windows 10 x64 (1507-22H2) and Windows 11 21H2-23H2 on CPUs lacking CMPXCHG16B/LAHF/PREFETCHW. |
 | `win10_nx` | [`profiles/win10_nx.profile`](../profiles/win10_nx.profile) | Full x86 NX / PAE bit-63 bypass for Windows 8, 8.1, and 10 (1507 - 22H2 / 21390+). | After install you may need 'nx AlwaysOff' and 'nointegritychecks Yes' in the BCD. |
 
 ## Patch Catalog (`patches/**/*.popf`)

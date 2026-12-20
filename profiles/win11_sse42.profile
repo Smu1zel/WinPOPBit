@@ -10,7 +10,7 @@ profile_version = 1
 id              = "win11_sse42"
 title           = "Windows 11 24H2+  -  Unsupported CPU bypass (K10, Core 2, Athlon 64, P4)"
 summary         = "Unified Windows 11 24H2..27H2 bypass with runtime CPUID-gated emulation and 23H2 SSE4.1-free DLLs."
-notes           = "Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\\. Use --timer 8254|apic for no-HPET boards and --prefetchw auto|force|none to control PREFETCHW handling."
+notes           = "Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\\."
 order           = 10
 extends         = "_base_win11.profile"
 

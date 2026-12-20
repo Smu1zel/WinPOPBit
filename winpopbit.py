@@ -241,36 +241,34 @@ def _menu_build():
         )
 
         if supports_timer:
-            print()
-            if _ask_yes_no(
-                "Configure a no-HPET motherboard timer workaround? (default: hpet)",
-                default=False,
-            ):
-                print("  1. 8254       PC/AT 8254 PIT (early Athlon 64 / no-HPET nForce3/4 / VIA K8M800)")
-                print("  2. apic       Force invariant APIC timer (Pentium 4 Prescott / Intel 865/910/915)")
-                print("  3. apic-nohlt Invariant APIC timer + disable idle HLT")
-                print("  4. hpet       Un-blacklist NVIDIA nForce HPET (default)")
-                print("  5. none       Skip all timer workarounds")
-                t_map = {
-                    "1": "8254",
-                    "2": "apic",
-                    "3": "apic-nohlt",
-                    "4": "hpet",
-                    "5": "none",
-                }
-                t_choice = _ask("Select timer mode [1-5]", default="1")
-                if t_choice is None:
-                    return None
-                timer_arg = t_map.get(t_choice.strip(), t_choice.strip().lower())
-                if timer_arg not in TIMER_MODES:
-                    print(f"  [-] Invalid timer mode '{timer_arg}'.")
-                    return None
+            print("\n  Motherboard timer mode:")
+            print("  1. hpet       Un-blacklist NVIDIA nForce HPET (default; HPET-capable boards)")
+            print("  2. 8254       PC/AT 8254 PIT (early Athlon 64 / no-HPET nForce3/4 / VIA K8M800)")
+            print("  3. apic       Force invariant APIC timer (Pentium 4 Prescott / Intel 865/910/915)")
+            print("  4. apic-nohlt Invariant APIC timer + disable idle HLT")
+            print("  5. none       Skip all timer workarounds")
+            t_map = {
+                "1": "hpet",
+                "2": "8254",
+                "3": "apic",
+                "4": "apic-nohlt",
+                "5": "none",
+            }
+            t_choice = _ask("Select timer mode [1-5]", default="1")
+            if t_choice is None:
+                return None
+            t_val = t_map.get(t_choice.strip(), t_choice.strip().lower())
+            if t_val not in TIMER_MODES:
+                print(f"  [-] Invalid timer mode '{t_val}'.")
+                return None
+            if t_val != "hpet":
+                timer_arg = t_val
 
         if supports_prefetchw:
             print("\n  PREFETCHW handling (ntoskrnl + winload):")
-            print("  1. auto   Runtime CPUID-gated (native PREFETCHW on AMD K10/modern; NOP on P4/early K8)")
-            print("  2. force  Statically rewrite verified PREFETCHW sites to NOP")
-            print("  3. none   Skip the PREFETCHW pass completely")
+            print("  1. auto       Runtime CPUID-gated (native PREFETCHW on AMD K10/modern; NOP on P4/early K8)")
+            print("  2. force      Statically rewrite verified PREFETCHW sites to NOP")
+            print("  3. none       Skip the PREFETCHW pass completely")
             pw_map = {"1": "auto", "2": "force", "3": "none"}
             pw_choice = _ask("Select PREFETCHW mode [1-3]", default="1")
             if pw_choice is None:

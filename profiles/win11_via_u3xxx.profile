@@ -7,6 +7,6 @@ profile_version = 1
 id              = "win11_via_u3xxx"
 title           = "Windows 11 24H2+  -  VIA U3xxx / SSE4.1 CPUs (no replacement DLLs)"
 summary         = "Windows 11 24H2..27H2 runtime CPUID-gated bypass with zero replacement DLLs."
-notes           = "SSE4.1 is present, so no replacement DLLs are needed. Use --timer or --prefetchw to override defaults if needed."
+notes           = "SSE4.1 is present, so no replacement DLLs are needed."
 order           = 20
 extends         = "_base_win11.profile"
