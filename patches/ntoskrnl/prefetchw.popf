@@ -1,0 +1,31 @@
+popf_version = 1
+id           = "ntoskrnl.prefetchw"
+legacy_name  = "kernel_prefetchw"
+title        = "Windows NT Kernel — Neutralise PREFETCHW"
+summary      = "Rewrites real PREFETCHW (0F 0D /1) instructions to length-preserving NOPs for CPUs that raise #UD."
+group        = "Legacy CPU (CMPXCHG16B / PREFETCHW)"
+arch         = "x64"
+targets      = ["Windows/System32/ntoskrnl.exe"]
+
+[patch.prefetchw]
+title    = "Rewrite PREFETCHW (0F 0D /1) to 0F 1F /0 NOP"
+option   = "patch_prefetchw"
+option_aliases = ["patch_prefetchw_flag"]
+enabled  = true
+required = false
+applies  = "Windows 10 / 11 x64 ntoskrnl.exe on CPUs without PREFETCHW"
+why = """
+Pentium 4 (Prescott) and the first-generation Socket 754 Athlon 64 do not
+implement PREFETCHW and raise #UD on it.  The kernel executes it before the
+normal #UD handler can help, so the machine can reset with no bugcheck.
+
+Each occurrence is rewritten as 0F 1F /0 (a length-preserving NOP).  Neither
+instruction touches flags, so the replacement is semantically free.  A blind
+byte scan is unsafe: on Windows 10 1607 a scan finds 616 candidates but only
+309 are real instructions, and rewriting the rest prevents the machine from
+booting.  This rule therefore verifies candidates against an x64
+instruction-boundary map built from the PE entry point, exports, .pdata
+functions, and direct control-flow targets (Capstone required).  Use
+`-O verify_prefetchw=false` only to reproduce the old CALL/JMP heuristic.
+"""
+op = "prefetchw_scan"

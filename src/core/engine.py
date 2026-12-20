@@ -798,9 +798,14 @@ def _execute_rule(
     if rule.include_popf:
         inc_path = (spec.path.parent / rule.include_popf).resolve()
         sub_spec = load_popf(inc_path)
-        sub_res = apply_popf_to_image(
-            img, sub_spec, options={r.option: True for r in sub_spec.rules if r.option}
-        )
+        # Keep the caller's options (so sub-rule toggles can be disabled), while
+        # preserving the traditional include behaviour of enabling option-bearing
+        # sub-rules by default.
+        sub_options = dict(options)
+        for sub_rule in sub_spec.rules:
+            if sub_rule.option:
+                sub_options.setdefault(sub_rule.option, True)
+        sub_res = apply_popf_to_image(img, sub_spec, options=sub_options)
         if sub_res.failed:
             return RuleResult(
                 rule.name,
