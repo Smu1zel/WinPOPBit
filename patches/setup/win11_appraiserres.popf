@@ -68,3 +68,8 @@ write.val = '$ASCII("NOPE")'
 label = "DT_ALL_REF_MemoryRequirementViolated64"
 find  = '$ASCII("T:DT_ALL_REF_MemoryRequirementViolated64=") @val[ $ASCII("TRUE") ]'
 write.val = '$ASCII("NOPE")'
+
+[[patch.hw_rules.variant]]
+label = "DT_ANY_PRF_ProcessorRequirementIssues"
+find  = '$ASCII("T:DT_ANY_PRF_ProcessorRequirementIssues=") @val[ $ASCII("TRUE") ]'
+write.val = '$ASCII("NOPE")'
