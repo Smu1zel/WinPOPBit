@@ -608,6 +608,22 @@ class PEImage:
 
         new_raw_size = align_up(max(needed, 0x200), file_align)
         new_vsize = align_up(needed, 16)
+        characteristics = (
+            IMAGE_SCN_CNT_CODE
+            | IMAGE_SCN_MEM_EXECUTE
+            | IMAGE_SCN_MEM_READ
+            | IMAGE_SCN_MEM_NOT_PAGED
+        )
+
+        # Windows 11 24H2+ MiVerifyKernelSectionLayout enforces that any RWX
+        # permission change or non-discardable section following a discardable
+        # section (such as .reloc) begins on a 2 MB (0x200000) boundary while
+        # remaining virtually contiguous with the previous section.
+        has_2mb_layout = self.is_x64 and any(
+            s.VirtualAddress == 0x200000
+            or s.Name.rstrip(b"\x00").startswith(b"Pad")
+            for s in self.pe.sections
+        )
         new_va = align_up(
             max(
                 s.VirtualAddress + max(s.Misc_VirtualSize, s.SizeOfRawData)
@@ -615,17 +631,22 @@ class PEImage:
             ),
             sec_align,
         )
+        if has_2mb_layout:
+            last_ch = last_sec.Characteristics
+            rwx_changed = (last_ch & 0xE0000000) != (characteristics & 0xE0000000)
+            disc_to_nondisc = bool(last_ch & IMAGE_SCN_MEM_DISCARDABLE)
+            if (rwx_changed or disc_to_nondisc) and (new_va & 0x1FFFFF) != 0:
+                new_va = align_up(new_va, 0x200000)
+                padded_last_vsize = new_va - last_sec.VirtualAddress
+                struct.pack_into(
+                    "<I", self.data, last_sec.get_file_offset() + 8, padded_last_vsize
+                )
+
         new_size_of_image = align_up(new_va + new_vsize, sec_align)
 
         self.data.extend(b"\x00" * new_raw_size)
 
         sec_name_8 = section_name[:8].ljust(8, b"\x00")
-        characteristics = (
-            IMAGE_SCN_CNT_CODE
-            | IMAGE_SCN_MEM_EXECUTE
-            | IMAGE_SCN_MEM_READ
-            | IMAGE_SCN_MEM_NOT_PAGED
-        )
         hdr = struct.pack(
             "<8sIIIIIIHHI",
             sec_name_8,

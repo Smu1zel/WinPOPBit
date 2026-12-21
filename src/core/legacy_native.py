@@ -368,16 +368,54 @@ class PEImage:
                 s["ch"] = new_ch
                 return (s["rva"] + start_rel, off, s["name"])
 
+        # Pass 3: if `.udshim` is already the last section (at EOF), grow it in-place
+        last = max(self.sections, key=lambda x: x["rva"])
+        if last["name"] == ".udshim" and last["roff"] + last["rsz"] >= len(self.data):
+            start_rel = align_up(last["vsz"], 16)
+            new_vsz = start_rel + size
+            new_rsz = align_up(new_vsz, self.file_align)
+            self._strip_certificate_if_tail()
+            if last["roff"] + new_rsz > len(self.data):
+                self.data.extend(b"\x00" * (last["roff"] + new_rsz - len(self.data)))
+            struct.pack_into("<I", self.data, last["hdr_off"] + 8, new_vsz)
+            struct.pack_into("<I", self.data, last["hdr_off"] + 16, new_rsz)
+            last["vsz"] = new_vsz
+            last["rsz"] = new_rsz
+            new_img_sz = align_up(last["rva"] + max(new_vsz, new_rsz), self.sec_align)
+            struct.pack_into("<I", self.data, self.opt_off + 56, new_img_sz)
+            return (last["rva"] + start_rel, last["roff"] + start_rel, ".udshim")
+
         # Fallback: append a clean non-paged executable `.udshim` section
         hdr_end = self.sec_off + self.num_sec * 40
         if hdr_end + 40 > self.size_of_headers:
             raise RuntimeError(
                 "No free space in PE section header table to append .udshim"
             )
-        last = max(self.sections, key=lambda x: x["rva"])
+        new_ch = (
+            IMAGE_SCN_CNT_CODE
+            | IMAGE_SCN_MEM_EXECUTE
+            | IMAGE_SCN_MEM_READ
+            | IMAGE_SCN_MEM_NOT_PAGED
+        )
         new_rva = align_up(
             last["rva"] + max(last["vsz"], last["rsz"]), self.sec_align
         )
+        # Preserve Windows 11 24H2+ MiVerifyKernelSectionLayout 2 MB large-page
+        # alignment whenever RWX permissions change or a non-discardable section
+        # follows a discardable section (e.g. .reloc).
+        has_2mb_layout = any(
+            s["rva"] == 0x200000 or s["name"].startswith("Pad")
+            for s in self.sections
+        )
+        if has_2mb_layout:
+            rwx_changed = (last["ch"] & 0xE0000000) != (new_ch & 0xE0000000)
+            disc_to_nondisc = bool(last["ch"] & IMAGE_SCN_MEM_DISCARD)
+            if (rwx_changed or disc_to_nondisc) and (new_rva & 0x1FFFFF) != 0:
+                new_rva = align_up(new_rva, 0x200000)
+                padded_last_vsz = new_rva - last["rva"]
+                struct.pack_into("<I", self.data, last["hdr_off"] + 8, padded_last_vsz)
+                last["vsz"] = padded_last_vsz
+
         self._strip_certificate_if_tail()
         new_roff = align_up(len(self.data), self.file_align)
         if len(self.data) < new_roff:
@@ -385,12 +423,6 @@ class PEImage:
         sec_raw_sz = align_up(max(size, 0x1000), self.file_align)
         self.data.extend(b"\x00" * sec_raw_sz)
 
-        new_ch = (
-            IMAGE_SCN_CNT_CODE
-            | IMAGE_SCN_MEM_EXECUTE
-            | IMAGE_SCN_MEM_READ
-            | IMAGE_SCN_MEM_NOT_PAGED
-        )
         hdr = struct.pack(
             "<8sIIIIIIHHI",
             b".udshim\x00",
@@ -1598,7 +1630,7 @@ def patch_24h2_26h2_kernel(
                 + b"\x90" * 5
             )
             extra_notes.append(
-                f"27H2 Ring 3 #UD ext (PEXTRD/Q + CRC32 + SWAPGS+STI) @ RVA 0x{ext_rva:08X} ({ext_sec}, {len(ext)}B)"
+                f"27H2 Ring 0/3 #UD ext (SSSE3/SSE4/SSE3) @ RVA 0x{ext_rva:08X} ({ext_sec}, {len(ext)}B)"
             )
         else:
             struct.pack_into("<i", ud, p_fb, (ki_ud_rva + 5) - (ud_rva + p_fb + 4))

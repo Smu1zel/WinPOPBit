@@ -3,9 +3,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from src.core.legacy_native import PEImage as NativePEImage
 from src.core.pe_image import (
     IMAGE_SCN_CNT_CODE,
+    IMAGE_SCN_MEM_DISCARDABLE,
     IMAGE_SCN_MEM_EXECUTE,
+    IMAGE_SCN_MEM_NOT_PAGED,
     IMAGE_SCN_MEM_READ,
     MACHINE_AMD64,
     PEImage,
@@ -145,6 +148,108 @@ class TestPEImage(unittest.TestCase):
             self.assertTrue(fix_pe_checksum(str(p)))
             with PEImage.from_file(str(p), fast_load=True) as img:
                 self.assertNotEqual(img.pe.OPTIONAL_HEADER.CheckSum, 0)
+
+    def test_2mb_kernel_layout_mi_verify_invariants(self):
+        """Windows 11 24H2+ MiVerifyKernelSectionLayout requires 2 MB alignment on RWX
+        or discardable->non-discardable transitions and contiguous VirtualSize."""
+
+        def _make_2mb_kernel_pe() -> bytearray:
+            buf = bytearray(0x400 + 0x200 + 0x200)
+            buf[0:2] = b"MZ"
+            pe_off = 0x80
+            struct.pack_into("<I", buf, 0x3C, pe_off)
+            buf[pe_off : pe_off + 4] = b"PE\x00\x00"
+            opt_size = 0xF0
+            struct.pack_into(
+                "<HHIIIHH", buf, pe_off + 4, MACHINE_AMD64, 2, 0, 0, 0, opt_size, 0x0022
+            )
+            opt_off = pe_off + 24
+            struct.pack_into("<H", buf, opt_off + 0, 0x20B)
+            struct.pack_into("<I", buf, opt_off + 16, 0x200000)
+            struct.pack_into("<Q", buf, opt_off + 24, 0x140000000)
+            struct.pack_into("<I", buf, opt_off + 32, 0x1000)
+            struct.pack_into("<I", buf, opt_off + 36, 0x200)
+            struct.pack_into("<I", buf, opt_off + 56, 0x410000)
+            struct.pack_into("<I", buf, opt_off + 60, 0x400)
+            struct.pack_into("<I", buf, opt_off + 108, 16)
+
+            sec_off = opt_off + opt_size
+            # .text at 0x200000 (RX, non-discardable, VSize fills up to 0x400000)
+            struct.pack_into(
+                "<8sIIIIIIHHI",
+                buf,
+                sec_off,
+                b".text\x00\x00\x00",
+                0x200000,
+                0x200000,
+                0x200,
+                0x400,
+                0,
+                0,
+                0,
+                0,
+                IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
+            )
+            # .reloc at 0x400000 (RO, discardable, VSize=0x10000)
+            struct.pack_into(
+                "<8sIIIIIIHHI",
+                buf,
+                sec_off + 40,
+                b".reloc\x00\x00",
+                0x10000,
+                0x400000,
+                0x200,
+                0x600,
+                0,
+                0,
+                0,
+                0,
+                0x00000040 | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_DISCARDABLE,
+            )
+            return buf
+
+        def _assert_mi_verify(raw_bytes: bytearray) -> None:
+            with PEImage(raw_bytes, fast_load=True) as img:
+                secs = img.sections
+                for i, s in enumerate(secs):
+                    self.assertFalse(s.Misc_VirtualSize == 0 and s.SizeOfRawData == 0)
+                    if i > 0:
+                        prev = secs[i - 1]
+                        exp_va = align_up(
+                            prev.VirtualAddress + prev.Misc_VirtualSize, 0x1000
+                        )
+                        self.assertEqual(s.VirtualAddress, exp_va)
+                        rwx_changed = (prev.Characteristics & 0xE0000000) != (
+                            s.Characteristics & 0xE0000000
+                        )
+                        disc_to_nondisc = bool(
+                            prev.Characteristics & IMAGE_SCN_MEM_DISCARDABLE
+                        ) and not bool(s.Characteristics & IMAGE_SCN_MEM_DISCARDABLE)
+                        if rwx_changed or disc_to_nondisc:
+                            self.assertEqual(s.VirtualAddress & 0x1FFFFF, 0)
+
+        # 1. PEImage.append_exec_section after discardable .reloc
+        raw1 = _make_2mb_kernel_pe()
+        with PEImage(raw1, fast_load=True) as img:
+            _, _, va1, name1 = img.append_exec_section(0x1000, section_name=b".wpop")
+            self.assertEqual(name1, ".wpop")
+            self.assertEqual(va1, 0x600000)
+        _assert_mi_verify(raw1)
+
+        # 2. legacy_native.PEImage.find_or_alloc_exec_cave (.udshim + in-place grow) + .wpop
+        raw2 = _make_2mb_kernel_pe()
+        npe = NativePEImage(raw2)
+        rva_a, _, sec_a = npe.find_or_alloc_exec_cave(0x1200, [])
+        self.assertEqual(sec_a, ".udshim")
+        self.assertEqual(rva_a, 0x600000)
+        rva_b, _, sec_b = npe.find_or_alloc_exec_cave(0x1000, [])
+        self.assertEqual(sec_b, ".udshim")
+        self.assertEqual(rva_b, 0x601200)
+        with PEImage(raw2, fast_load=True) as img2:
+            _, _, va_wpop, _ = img2.append_exec_section(0x800, section_name=b".wpop")
+            # Same RWX & non-discardable as .udshim -> contiguous at 0x603000
+            self.assertEqual(va_wpop, 0x603000)
+        _assert_mi_verify(raw2)
 
 
 if __name__ == "__main__":
