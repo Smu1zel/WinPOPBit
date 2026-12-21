@@ -147,8 +147,9 @@ def apply_profile_build_overrides(
     *,
     timer: str | None = None,
     prefetchw: str | None = None,
+    early_bugcheck: bool | None = None,
 ) -> None:
-    """Applies CLI / interactive `--timer` and `--prefetchw` overrides to a loaded Profile."""
+    """Applies CLI / interactive `--timer`, `--prefetchw`, and `--early-bugcheck` overrides."""
     if timer is not None:
         timer_val = timer.strip().lower().replace("_", "-")
         for entry in profile.applies:
@@ -166,6 +167,11 @@ def apply_profile_build_overrides(
                 entry.options["prefetchw"] = pw_val
                 if entry.patch == "ntoskrnl.cx16" and pw_val == "none":
                     entry.options["patch_prefetchw"] = False
+
+    if early_bugcheck is not None:
+        for entry in profile.applies:
+            if entry.patch == "shared.early_bugcheck":
+                entry.enabled = bool(early_bugcheck)
 
 
 def _print_header():
@@ -229,6 +235,7 @@ def _menu_build():
 
     timer_arg: str | None = None
     prefetchw_arg: str | None = None
+    early_bugcheck_arg: bool | None = None
 
     if selected_prof is not None:
         supports_timer = any(
@@ -239,6 +246,9 @@ def _menu_build():
             a.enabled and a.patch in _PREFETCHW_CAPABLE_PATCHES
             for a in selected_prof.applies
         )
+        eb_entries = [
+            a for a in selected_prof.applies if a.patch == "shared.early_bugcheck"
+        ]
 
         if supports_timer:
             print("\n  Motherboard timer mode:")
@@ -280,6 +290,14 @@ def _menu_build():
             if pw_val != "auto":
                 prefetchw_arg = pw_val
 
+        if eb_entries:
+            eb_default = any(a.enabled for a in eb_entries)
+            eb_choice = _ask_yes_no(
+                "Restore Phase -1 early boot bugcheck screen?", default=eb_default
+            )
+            if eb_choice != eb_default:
+                early_bugcheck_arg = eb_choice
+
     clean = _ask_yes_no("Force a clean re-extraction of the ISO?", default=False)
 
     args = ["build", "-p", profile_arg, "-i", iso, "-o", output, "--index", index]
@@ -287,6 +305,10 @@ def _menu_build():
         args += ["--timer", timer_arg]
     if prefetchw_arg:
         args += ["--prefetchw", prefetchw_arg]
+    if early_bugcheck_arg is True:
+        args.append("--early-bugcheck")
+    elif early_bugcheck_arg is False:
+        args.append("--no-early-bugcheck")
     if clean:
         args.append("--clean")
 
@@ -551,6 +573,13 @@ COMMON USAGE EXAMPLES:
         help="Override PREFETCHW handling for ntoskrnl and winload: 'auto' (runtime CPUID-gated, disabled on AMD K10/modern), 'force' (static NOP), or 'none' (skip pass). [Default: profile setting ('auto')]",
     )
     build_parser.add_argument(
+        "--early-bugcheck",
+        dest="early_bugcheck",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable Phase -1 early boot bugcheck screen restoration (ntoskrnl + winload). [Default: enabled on Win11 profiles, disabled on Win10 profiles]",
+    )
+    build_parser.add_argument(
         "-b",
         "--blobs-dir",
         default=None,
@@ -690,7 +719,10 @@ COMMON USAGE EXAMPLES:
 
         profile = load_profile(profile_path)
         apply_profile_build_overrides(
-            profile, timer=args.timer, prefetchw=args.prefetchw
+            profile,
+            timer=args.timer,
+            prefetchw=args.prefetchw,
+            early_bugcheck=args.early_bugcheck,
         )
         print(
             f"[*] Loaded profile '{profile.id}' ({len(profile.applies)} patch rules, "

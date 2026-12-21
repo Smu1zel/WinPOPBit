@@ -71,11 +71,19 @@ class TestProfilesAndDocs(unittest.TestCase):
                 self.assertEqual(wl_pw.patch, "winload.prefetchw")
                 self.assertEqual(wl_pw.options.get("prefetchw"), "auto")
 
-                # CLI/wizard overrides decouple timer & PREFETCHW cleanly
-                apply_profile_build_overrides(prof, timer="8254", prefetchw="none")
+                # Phase -1 early boot bugcheck restoration is enabled by default on Win11 profiles
+                eb = by_id["early_bugcheck"]
+                self.assertEqual(eb.patch, "shared.early_bugcheck")
+                self.assertTrue(eb.enabled)
+
+                # CLI/wizard overrides decouple timer, PREFETCHW, and early_bugcheck cleanly
+                apply_profile_build_overrides(
+                    prof, timer="8254", prefetchw="none", early_bugcheck=False
+                )
                 self.assertEqual(by_id["ntoskrnl"].options["timer"], "8254")
                 self.assertEqual(by_id["ntoskrnl"].options["prefetchw"], "none")
                 self.assertFalse(by_id["winload_prefetchw"].enabled)
+                self.assertFalse(by_id["early_bugcheck"].enabled)
 
     def test_win10_x64_legacy_profile(self):
         prof = load_profile(ROOT / "profiles" / "win10_x64_legacy.profile")

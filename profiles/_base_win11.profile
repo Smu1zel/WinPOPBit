@@ -58,12 +58,12 @@ description = "Windows Boot Loader PREFETCHW (Runtime CPUID-gated; disabled auto
 [apply.options]
 prefetchw = "auto"
 
-# Optional: flip enabled = true to restore the Windows 8.1 Phase -1 early boot
-# bugcheck screen (automatically patches both ntoskrnl.exe and all winload binaries).
+# Restore the Windows 8.1-style Phase -1 early boot bugcheck screen (automatically
+# patches both ntoskrnl.exe and all winload binaries; toggle via --no-early-bugcheck).
 [[apply]]
 id          = "early_bugcheck"
 patch       = "shared.early_bugcheck"
-enabled     = false
+enabled     = true
 targets     = [
   "Windows/System32/ntoskrnl.exe",
   "Windows/System32/boot/winload.efi",
