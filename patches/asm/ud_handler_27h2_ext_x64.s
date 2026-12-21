@@ -120,8 +120,8 @@ ud_ext_entry:
     jae .L_fallback
 .L_rip_ok:
 
-    /* Parse legacy prefixes (0x66, 0xF2, 0xF3) and optional REX (0x40..0x4F) */
-    xor r12d, r12d                /* r12d = REX byte (0 if none) */
+    /* Parse legacy prefixes (0x66, 0xF2, 0xF3, flat segs) and optional REX (64-bit only) */
+    xor r12d, r12d                /* r12d = REX byte (0 if none or 32-bit WOW64) */
     xor r13d, r13d                /* r13d = prefix flags: 1=66, 2=F2, 4=F3 */
 .L_pfx_loop:
     movzx eax, byte ptr [rsi]
@@ -138,11 +138,27 @@ ud_ext_entry:
     jmp .L_pfx_loop
 .L_chk_f3:
     cmp al, 0xF3
-    jne .L_chk_rex
+    jne .L_chk_flat_seg
     or r13d, 4
     inc rsi
     jmp .L_pfx_loop
+.L_chk_flat_seg:
+    /* Ignore flat-model segment overrides (ES=26, CS=2E, SS=36, DS=3E) */
+    cmp al, 0x26
+    je .L_skip_seg
+    cmp al, 0x2E
+    je .L_skip_seg
+    cmp al, 0x36
+    je .L_skip_seg
+    cmp al, 0x3E
+    jne .L_chk_rex
+.L_skip_seg:
+    inc rsi
+    jmp .L_pfx_loop
 .L_chk_rex:
+    /* REX (0x40..0x4F) exists ONLY in 64-bit mode, never in 32-bit WOW64 (CS == 0x23) */
+    cmp word ptr [rbp + FRAME_CS], 0x23
+    je .L_chk_0f
     mov edx, eax
     and edx, 0xF0
     cmp edx, 0x40
@@ -1666,15 +1682,24 @@ ud_ext_entry:
     cmp ebx, 3
     je .L_dm_ret
 
-    /* Check RIP-relative: mod == 0 && rm_low3 == 5 */
+    /* Check mod == 0 && rm_low3 == 5:
+     *   - 64-bit mode (CS != 0x23): RIP-relative [RIP + disp32]
+     *   - 32-bit WOW64 (CS == 0x23): absolute 32-bit [disp32]
+     */
     test ebx, ebx
     jnz .L_dm_not_rip
     cmp ecx, 5
     jne .L_dm_not_rip
+    cmp word ptr [rbp + FRAME_CS], 0x23
+    je .L_dm_abs32
     movsxd rax, dword ptr [rsi]
     add rsi, 4
     add rax, rsi
     add rax, r8                   /* include trailing imm8 length */
+    jmp .L_dm_check_ea
+.L_dm_abs32:
+    mov eax, dword ptr [rsi]      /* zero-extended 32-bit absolute address */
+    add rsi, 4
     jmp .L_dm_check_ea
 
 .L_dm_not_rip:
@@ -1701,7 +1726,13 @@ ud_ext_entry:
     cmp ecx, 5
     jne .L_dm_sib_base
     /* mod==0 && base_low3==5 -> disp32 only, no base register */
+    cmp word ptr [rbp + FRAME_CS], 0x23
+    je .L_dm_sib_d32_wow64
     movsxd rax, dword ptr [rsi]
+    add rsi, 4
+    jmp .L_dm_sib_idx
+.L_dm_sib_d32_wow64:
+    mov eax, dword ptr [rsi]
     add rsi, 4
     jmp .L_dm_sib_idx
 .L_dm_sib_base:
@@ -1729,20 +1760,36 @@ ud_ext_entry:
     movsx rdx, byte ptr [rsi]
     inc rsi
     add rax, rdx
-    jmp .L_dm_check_ea
+    jmp .L_dm_trunc32
 .L_dm_disp32:
     cmp ebx, 2
-    jne .L_dm_check_ea
+    jne .L_dm_trunc32
     movsxd rdx, dword ptr [rsi]
     add rsi, 4
     add rax, rdx
 
+.L_dm_trunc32:
+    /* In 32-bit compatibility mode (WOW64, CS == 0x23), EA wraps modulo 2^32 */
+    cmp word ptr [rbp + FRAME_CS], 0x23
+    jne .L_dm_check_ea
+    mov eax, eax
+
 .L_dm_check_ea:
     test byte ptr [rbp + FRAME_CS], 3
     jz .L_dm_ea_ok
+    cmp rax, 0x10000              /* reject NULL-page Ring 3 dereferences */
+    jb .L_dm_bad_ea
+    cmp word ptr [rbp + FRAME_CS], 0x23
+    je .L_dm_chk_wow64
     mov rdx, 0x00007FFFFFFF0000
     cmp rax, rdx
     jb .L_dm_ea_ok
+    jmp .L_dm_bad_ea
+.L_dm_chk_wow64:
+    mov edx, 0xFFFF0000
+    cmp rax, rdx
+    jb .L_dm_ea_ok
+.L_dm_bad_ea:
     /* Invalid Ring 3 pointer -> unwind call return address and fallback */
     add rsp, 8
     jmp .L_fallback
