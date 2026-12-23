@@ -512,6 +512,33 @@ def find_ki_invalid_opcode_fault(
     return candidate
 
 
+def find_mi_get_pte_address(
+    pe: PEImage, pdb_syms: dict[str, int] | None = None
+) -> int | None:
+    """Locate standalone `MiGetPteAddress(va)` in `.text` (returns RVA or None).
+
+    Matches `shr rcx, 9; mov rax, 0x7FFFFFFFF8; and rcx, rax; mov rax, <PteBase>;
+    add rax, rcx; ret`, falling back to `pdb_syms["MiGetPteAddress"]`.
+    """
+    text = pe.get_section(".text")
+    if text is not None:
+        tx_off = text["roff"]
+        tx_end = tx_off + min(text["vsz"], text["rsz"])
+        prefix = bytes.fromhex("48c1e90948b8f8ffffff7f0000004823c848b8")
+        suffix = bytes.fromhex("4803c1c3")
+        pos = tx_off
+        while pos < tx_end:
+            idx = pe.data.find(prefix, pos, tx_end)
+            if idx == -1:
+                break
+            if idx + 31 <= tx_end and pe.data[idx + 27 : idx + 31] == suffix:
+                return text["rva"] + (idx - tx_off)
+            pos = idx + 1
+    if pdb_syms and "MiGetPteAddress" in pdb_syms:
+        return pdb_syms["MiGetPteAddress"]
+    return None
+
+
 def decode_popcnt64_insn(buf: bytes, pos: int):
     """Decode 64-bit `F3 4x 0F B8 ModRM [SIB] [disp]`.
     Returns (insn_len, push_src_bytes, pop_dst_bytes) or None.
@@ -1605,12 +1632,25 @@ def patch_24h2_26h2_kernel(
         ud = bytearray(UD_24H2_BIN)
         ud_len = len(ud)
         p_cx = ud.find(b"\x44\x33\x22\x11")
+        p_pte = ud.find(b"\x55\x44\x33\x22")
         p_fb = ud.find(b"\x88\x77\x66\x55")
         ud_rva, ud_off, ud_sec = pe.find_or_alloc_exec_cave(
             len(ud), ["KVASCODE", "PAGELK", ".text", "fothk"]
         )
         cx_target = shim_rva if need_cx16 else (ki_ud_rva + 5)
         struct.pack_into("<i", ud, p_cx, cx_target - (ud_rva + p_cx + 4))
+        if p_pte != -1:
+            mi_get_pte_rva = find_mi_get_pte_address(pe, pdb_syms)
+            if mi_get_pte_rva is not None:
+                struct.pack_into(
+                    "<i", ud, p_pte, mi_get_pte_rva - (ud_rva + p_pte + 4)
+                )
+                extra_notes.append(
+                    f"CX16 user PTE guard -> MiGetPteAddress @ RVA 0x{mi_get_pte_rva:08X}"
+                )
+            else:
+                assert p_pte >= 1 and ud[p_pte - 1] == 0xE8
+                ud[p_pte - 1 : p_pte + 4] = b"\x90" * 5
         if need_sse41 or need_ssse3:
             ext = bytearray(UD_27H2_EXT)
             p_ext_fb = ext.find(b"\x88\x77\x66\x55")

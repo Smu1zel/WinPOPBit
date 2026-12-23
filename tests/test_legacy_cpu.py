@@ -314,6 +314,52 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
         self.assertEqual(rt.write_count, 20)
         self.assertEqual(rt.active_mask, legacy_native.MISSING_SSE41)
 
+    def test_cx16_user_pte_guard_wires_mi_get_pte_address(self):
+        """Regression test for 0x0A (IRQL=0xFF) user-mode CX16 transition PTE guard."""
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        from src.core.pattern import parse_byte_block
+
+        shim = parse_byte_block(rule.params["shim_payload"])
+        ud24 = parse_byte_block(rule.params["ud24_payload"])
+        self.assertEqual(len(shim), 288)
+        self.assertIn(b"\x55\x44\x33\x22", ud24)
+
+        # 0x1000: popcnt rax, rcx (marks image as 24H2+)
+        # 0x1010: KiInvalidOpcodeFault prologue (48 83 EC 08 55 C3)
+        # 0x1020: standalone MiGetPteAddress
+        mi_get_pte = bytes.fromhex(
+            "48c1e90948b8f8ffffff7f0000004823c848b80000000080f6ffff4803c1c3"
+        )
+        text = (
+            bytes.fromhex("f3480fb8c1").ljust(0x10, b"\x90")
+            + bytes.fromhex("4883ec0855c3").ljust(0x10, b"\x90")
+            + mi_get_pte
+        )
+        pe_bytes = _make_x64_pe(
+            text,
+            text_vsize=len(text),
+            text_raw_size=0x400,
+            extra_sections=[(b".data", b"\x00" * 0x100, 0xC0000040)],
+        )
+        with PEImage(pe_bytes, fast_load=True) as img:
+            status, msg = legacy_cpu.apply_legacy_24h2_op(
+                img,
+                rule.params,
+                {
+                    "handler_rva": 0x1010,
+                    "timer": "none",
+                    "prefetchw": "none",
+                    "use_symbols": False,
+                    "runtime_cpuid": False,
+                },
+            )
+            self.assertEqual(status, "patched", msg)
+            self.assertIn("CX16 user PTE guard -> MiGetPteAddress @ RVA 0x00001020", msg)
+            self.assertNotIn(b"\x55\x44\x33\x22", img.data)
+            self.assertNotIn(b"\x44\x33\x22\x11", img.data)
+            self.assertNotIn(b"\x88\x77\x66\x55", img.data)
+
 
 if __name__ == "__main__":
     unittest.main()

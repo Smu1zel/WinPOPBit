@@ -25,14 +25,15 @@
 cx16_core:
     pushfq
 
-    # Temporarily enable IF=1 for user-mode write pre-touch (prevents 0x0A P2=0xFF)
-    test r9, r9
-    js   .L_pretouch
-    sti
-.L_pretouch:
+    # If called with IF=1 (e.g. Ring 0 PASSIVE_LEVEL paged pool), pre-touch
+    # before disabling interrupts.  When called with IF=0 (Ring 0 DIRQL/CLI, or
+    # from ud_handler_24h2 after its cli + PTE residency verification loop),
+    # NEVER re-enable interrupts so the preemption/trimming window stays closed.
+    test byte ptr [rsp + 1], 2
+    jz   .L_already_cli
     lock add qword ptr [r9], 0
-
     cli
+.L_already_cli:
     push r8
     push r10
     push r11
@@ -203,7 +204,7 @@ thunk_r14_20:
     jmp  .L_hub
 
     # Pad to 288 bytes (0x120)
-    .rept 5
+    .rept 4
     nop
     .endr
 __popf_end:

@@ -9,6 +9,7 @@
  *
  * Patch sentinels expected by src/core/legacy_native.py:
  *   - 0x11223344: rel32 target of CX16 atomic shim (`push r9; jmp rel32`)
+ *   - 0x22334455: rel32 target of `call MiGetPteAddress` (or 5x NOP if unavailable)
  *   - `48 83 ec 08 55 e9 88 77 66 55`: fallback trampoline (`sub rsp, 8; push rbp; jmp KiInvalidOpcodeFault+5`)
  *     (overwritten by legacy_native.py with `jmp ud_handler_27h2_ext` on 27H2+)
  */
@@ -46,6 +47,13 @@ ud24_entry:
     jz .L_no_swapgs_in
     swapgs
 .L_no_swapgs_in:
+    /* Restore IF=1 when the faulting context had interrupts enabled so reading
+     * Ring 3 instruction bytes [rsi] or data operands [r9] can page-fault safely
+     * at PASSIVE_LEVEL instead of bugchecking IRQL_NOT_LESS_OR_EQUAL (0x0A, 0xFF). */
+    test dword ptr [rsp + 0x90], 0x200
+    jz .L_no_sti_in
+    sti
+.L_no_sti_in:
 
     /* =====================================================================
      * 1. [LOCK] REX.W 0F C7 /1 m128 — CMPXCHG16B (64-bit mode only)
@@ -77,13 +85,90 @@ ud24_entry:
     add rsi, 4
     call .L_decode_ea             /* r9 = EA, rsi advanced */
     test byte ptr [rsp + 0x88], 3
-    jz .L_cx_go
+    jz .L_cx_go_kern
     cmp r9, 0x10000
     jb .L_fallback
     mov rax, 0x00007FFFFFFF0000
     cmp r9, rax
     jae .L_fallback
-.L_cx_go:
+    /* Reject cross-page operands (CMPXCHG16B requires 16-byte alignment, so
+     * valid offsets within a 4 KB page are <= 0xFF0). */
+    mov eax, r9d
+    and eax, 0xFFF
+    cmp eax, 0xFF0
+    ja .L_fallback
+
+.L_cx_user_retry:
+    /* Pre-touch for write at PASSIVE_LEVEL (IF=1) to resolve demand-zero,
+     * transition, paged-out, and Copy-on-Write pages, then disable interrupts
+     * and verify PXE->PPE->PDE->PTE are ALL Present+Writable (bits 0..1 == 3).
+     * If the thread was preempted between `lock add` and `cli` and the working
+     * set manager trimmed the page to a Transition PTE, loop back with IF=1
+     * instead of faulting inside cx16_core with IF=0 (0x0A Arg2=0xFF). */
+    sti
+    lock add qword ptr [r9], 0
+    cli
+
+    xor eax, eax
+    xor ecx, ecx
+    push r9
+.L_pte_call:
+    .byte 0xE8, 0x55, 0x44, 0x33, 0x22
+    pop r9
+    test rax, rax
+    jz .L_cx_go_cli
+    mov r10, rax                  /* r10 = dynamic MmPteBase */
+    movabs r11, 0x7FFFFFFFF8
+
+    mov r12, r9                   /* r12 = PTE address */
+    shr r12, 9
+    and r12, r11
+    add r12, r10
+
+    mov r13, r12                  /* r13 = PDE address */
+    shr r13, 9
+    and r13, r11
+    add r13, r10
+
+    mov r14, r13                  /* r14 = PPE address */
+    shr r14, 9
+    and r14, r11
+    add r14, r10
+
+    mov r15, r14                  /* r15 = PXE address (always resident) */
+    shr r15, 9
+    and r15, r11
+    add r15, r10
+
+    mov rax, [r15]                /* PXE */
+    and eax, 3
+    cmp eax, 3
+    jne .L_cx_user_retry
+
+    mov rax, [r14]                /* PPE */
+    mov edx, eax
+    and edx, 3
+    cmp edx, 3
+    jne .L_cx_user_retry
+    test al, 0x80                 /* 1 GB large page? */
+    jnz .L_cx_go_cli
+
+    mov rax, [r13]                /* PDE */
+    mov edx, eax
+    and edx, 3
+    cmp edx, 3
+    jne .L_cx_user_retry
+    test al, 0x80                 /* 2 MB large page? */
+    jnz .L_cx_go_cli
+
+    mov rax, [r12]                /* PTE */
+    and eax, 3
+    cmp eax, 3
+    jne .L_cx_user_retry
+    jmp .L_cx_go_cli
+
+.L_cx_go_kern:
+.L_cx_go_cli:
     mov rax, [rsp + 0x00]
     mov rcx, [rsp + 0x08]
     mov rdx, [rsp + 0x10]
@@ -178,27 +263,23 @@ ud24_entry:
     mov rax, 0x00007FFFFFFF0000
     cmp r9, rax
     jae .L_fallback
-    jmp .L_pop_sti
+    jmp .L_pop_read_mem
 .L_pop_chk_w64:
     mov eax, 0xFFFF0000
     cmp r9, rax
     jae .L_fallback
-.L_pop_sti:
-    sti
 .L_pop_read_mem:
     test r12d, 8
     jnz .L_pop_m64
     test r15d, 1
     jnz .L_pop_m16
     mov eax, dword ptr [r9]
-    jmp .L_pop_cli
+    jmp .L_pop_swar
 .L_pop_m16:
     movzx eax, word ptr [r9]
-    jmp .L_pop_cli
+    jmp .L_pop_swar
 .L_pop_m64:
     mov rax, qword ptr [r9]
-.L_pop_cli:
-    cli
 
 .L_pop_swar:
     /* 64-bit SWAR popcount(rax) -> rax */
