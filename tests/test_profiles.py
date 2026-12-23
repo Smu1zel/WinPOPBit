@@ -13,6 +13,7 @@ from src.core.profile import (
     load_profile,
     resolve_profile_path,
 )
+from winpopbit import apply_profile_build_overrides
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +22,15 @@ class TestProfilesAndDocs(unittest.TestCase):
     def test_builtin_profiles_discover_and_inherit(self):
         profs = discover_profiles(ROOT / "profiles")
         ids = [p.id for p in profs]
-        self.assertEqual(ids, ["win11_sse42", "win11_via_u3xxx", "win10_nx"])
+        self.assertEqual(
+            ids,
+            [
+                "win11_sse42",
+                "win11_via_u3xxx",
+                "win10_x64_legacy",
+                "win10_nx",
+            ],
+        )
 
         w11 = load_profile(ROOT / "profiles" / "win11_sse42.profile")
         via = load_profile(ROOT / "profiles" / "win11_via_u3xxx.profile")
@@ -40,6 +49,67 @@ class TestProfilesAndDocs(unittest.TestCase):
         self.assertTrue(via.validate(ROOT / "blobs", allow_missing=False))
         self.assertTrue(w10.validate(ROOT / "blobs", allow_missing=False))
         self.assertTrue(w11.validate(ROOT / "blobs", allow_missing=True))
+
+    def test_unified_win11_profile_wires_runtime_cpuid_and_untied_prefetchw(self):
+        for profile_id in ("win11_sse42", "win11_via_u3xxx"):
+            with self.subTest(profile_id=profile_id):
+                prof = load_profile(ROOT / "profiles" / f"{profile_id}.profile")
+                by_id = {a.id: a for a in prof.applies}
+
+                nt = by_id["ntoskrnl"]
+                self.assertEqual(nt.patch, "ntoskrnl.legacy_24h2")
+                self.assertTrue(nt.options.get("runtime_cpuid"))
+                self.assertTrue(nt.options.get("enable_27h2"))
+                self.assertEqual(nt.options.get("timer"), "hpet")
+                self.assertEqual(nt.options.get("prefetchw"), "auto")
+
+                # winload CI bypass and winload PREFETCHW are cleanly untied
+                wl = by_id["winload"]
+                self.assertEqual(wl.patch, "winload.ci_bypass")
+                self.assertNotIn("patch_prefetchw", wl.options)
+                wl_pw = by_id["winload_prefetchw"]
+                self.assertEqual(wl_pw.patch, "winload.prefetchw")
+                self.assertEqual(wl_pw.options.get("prefetchw"), "auto")
+
+                # Phase -1 early boot bugcheck restoration is enabled by default on Win11 profiles
+                eb = by_id["early_bugcheck"]
+                self.assertEqual(eb.patch, "shared.early_bugcheck")
+                self.assertTrue(eb.enabled)
+
+                # CLI/wizard overrides decouple timer, PREFETCHW, and early_bugcheck cleanly
+                apply_profile_build_overrides(
+                    prof, timer="8254", prefetchw="none", early_bugcheck=False
+                )
+                self.assertEqual(by_id["ntoskrnl"].options["timer"], "8254")
+                self.assertEqual(by_id["ntoskrnl"].options["prefetchw"], "none")
+                self.assertFalse(by_id["winload_prefetchw"].enabled)
+                self.assertFalse(by_id["early_bugcheck"].enabled)
+
+    def test_win10_x64_legacy_profile(self):
+        prof = load_profile(ROOT / "profiles" / "win10_x64_legacy.profile")
+        by_id = {a.id: a for a in prof.applies}
+        self.assertEqual(
+            sorted(a.patch for a in prof.applies if a.enabled),
+            [
+                "ntoskrnl.cx16",
+                "shared.setupplatform_bcd",
+                "winload.ci_bypass",
+                "winload.prefetchw",
+            ],
+        )
+        self.assertEqual(by_id["ntoskrnl"].targets, ("Windows/System32/ntoskrnl.exe",))
+        self.assertTrue(by_id["ntoskrnl"].options.get("runtime_cpuid"))
+        self.assertEqual(by_id["ntoskrnl"].options.get("prefetchw"), "auto")
+        self.assertEqual(by_id["winload_prefetchw"].options.get("prefetchw"), "auto")
+        self.assertEqual(prof.replaces, [])
+        self.assertTrue(any(r.id == "disable_refs" for r in prof.registry))
+        self.assertTrue(any("nointegritychecks" in c for c in prof.bcd_commands))
+        self.assertTrue(prof.validate(ROOT / "blobs", allow_missing=False))
+
+        apply_profile_build_overrides(prof, prefetchw="none")
+        self.assertFalse(by_id["winload_prefetchw"].enabled)
+        self.assertEqual(by_id["ntoskrnl"].options["prefetchw"], "none")
+        self.assertIs(by_id["ntoskrnl"].options["patch_prefetchw"], False)
 
     def test_device_tree_override_and_cycle_detection(self):
         with tempfile.TemporaryDirectory() as td:

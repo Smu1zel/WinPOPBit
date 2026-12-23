@@ -6,13 +6,49 @@
 
 | Profile ID | File | Summary | Notes |
 | --- | --- | --- | --- |
-| `win11_sse42` | [`profiles/win11_sse42.profile`](../profiles/win11_sse42.profile) | Full Windows 11 24H2+ SSE4.2 & Setup bypass with 23H2 SSE4.1-free DLL replacements. | Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\. |
-| `win11_via_u3xxx` | [`profiles/win11_via_u3xxx.profile`](../profiles/win11_via_u3xxx.profile) | Windows 11 24H2+ SSE4.2 & Setup bypass with zero replacement DLLs. | SSE4.1 is present, so no replacement DLLs are needed. |
+| `win11_sse42` | [`profiles/win11_sse42.profile`](../profiles/win11_sse42.profile) | Unified Windows 11 24H2..27H2 bypass with runtime CPUID-gated emulation and 23H2 SSE4.1-free DLLs. | Needs 23H2 WindowsCodecs.dll + msxml6.dll (64-bit and msxml6_wow64.dll) in blobs\. |
+| `win11_via_u3xxx` | [`profiles/win11_via_u3xxx.profile`](../profiles/win11_via_u3xxx.profile) | Windows 11 24H2..27H2 runtime CPUID-gated bypass with zero replacement DLLs. | SSE4.1 is present, so no replacement DLLs are needed. |
+| `win10_x64_legacy` | [`profiles/win10_x64_legacy.profile`](../profiles/win10_x64_legacy.profile) | Runtime CPUID-gated CMPXCHG16B/LAHF/PREFETCHW emulation and boot-integrity bypass for Windows 10 x64 & Win11 21H2-23H2. | For Windows 10 x64 (1507-22H2) and Windows 11 21H2-23H2 on CPUs lacking CMPXCHG16B/LAHF/PREFETCHW. |
 | `win10_nx` | [`profiles/win10_nx.profile`](../profiles/win10_nx.profile) | Full x86 NX / PAE bit-63 bypass for Windows 8, 8.1, and 10 (1507 - 22H2 / 21390+). | After install you may need 'nx AlwaysOff' and 'nointegritychecks Yes' in the BCD. |
 
 ## Patch Catalog (`patches/**/*.popf`)
 
 ### Windows 11 (SSE4.2)
+
+#### `ntoskrnl.legacy_24h2` (legacy alias: `kernel_legacy_24h2`) — Windows 11 24H2..27H2 — Unified Runtime CPUID-Gated CPU & Timer Bundle
+
+- **File:** [`patches/ntoskrnl/legacy_24h2.popf`](../patches/ntoskrnl/legacy_24h2.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Runtime CPUID-gated PREFETCHW/CX16/LAHF/POPCNT/SSSE3/SSE4.1 emulation, 0x5D bypasses, and HPET/8254/APIC timer fixes.
+
+##### `legacy_24h2` — Install the unified Win11 24H2..27H2 CPUID-gated CPU & timer bundle (`option: patch_legacy_24h2`, default `true`)
+
+- **Applies:** Windows 11 24H2 / 25H2 / 26H2 / 27H2 x64 (AMD K10, Core 2, VIA U3xxx, early Athlon 64, Pentium 4 Prescott)
+- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s), [`patches/asm/legacy24h2_shim_x64.s`](../patches/asm/legacy24h2_shim_x64.s), [`patches/asm/ud_handler_24h2_x64.s`](../patches/asm/ud_handler_24h2_x64.s), [`patches/asm/popcnt_core_x64.s`](../patches/asm/popcnt_core_x64.s), [`patches/asm/sse_cores_27h2_x64.s`](../patches/asm/sse_cores_27h2_x64.s), [`patches/asm/ud_handler_27h2_ext_x64.s`](../patches/asm/ud_handler_27h2_ext_x64.s)
+
+Unified Windows 11 24H2+ kernel patcher covering AMD K10, Core 2, VIA U3xxx,
+early Athlon 64, and Pentium 4 Prescott in one build:
+
+  * Runtime CPUID dispatcher at AddressOfEntryPoint (`runtime_cpuid=true` by
+    default) checks CPUID once on the BSP before any kernel code executes and
+    enables ONLY the workarounds for features the running CPU actually lacks:
+      - PREFETCHW (`CPUID.80000001h:ECX[8]`) — disabled on AMD K10 / modern CPUs
+      - CMPXCHG16B (`CPUID.01h:ECX[13]`)     — disabled on K10 / Core 2 / VIA
+      - LAHF_LM (`CPUID.80000001h:ECX[0]`)   — disabled on K10 / Core 2 / VIA
+      - POPCNT (`CPUID.01h:ECX[23]`)         — disabled on K10 / VIA
+      - SSSE3 / SSE4.1 (27H2+ auto-detected) — disabled on CPUs advertising them
+      - AMD non-SVM `rdmsr(0xC0010114)`      — disabled on K10 (has SVM) & Intel
+      - #UD hook + KVA Shadow disable + CET  — disabled when no emulated feature
+        is missing (zero overhead on AMD K10 / VIA U3xxx running 24H2..26H2!)
+  * Clears mandatory flags for SSE4.2, CX16, and LAHF_LM in KiCpuFeatureTable
+    and NOPs the matching 0x5D CPUID BugCheck branches in KiSetFeatureBits.
+  * Independent PREFETCHW mode via `-O prefetchw=auto|force|none` (default `auto`).
+  * Independent timer mode via `-O timer=hpet|8254|apic|apic-nohlt|none`
+    (default `hpet`, which un-blacklists NVIDIA nForce HPET comparators).
+
+Do NOT combine this spec with `ntoskrnl.cx16`: use `ntoskrnl.legacy_24h2` for
+Windows 11 24H2+ and `ntoskrnl.cx16` for Windows 10 / 11 21H2..23H2.
 
 #### `ntoskrnl.sse42` (legacy alias: `kernel_sse42`) — Windows 11 NT Kernel — SSE4.2 & Legacy Timer Fixes
 
@@ -765,3 +801,182 @@ Overwrites the first 2 bytes of the exported KeBugCheckEx routine with `EB FE`
 (`jmp $`, infinite loop). When an early BugCheck (such as 0x5D UNSUPPORTED_PROCESSOR)
 fires before KD/windbg can attach, the CPU spins cleanly at KeBugCheckEx entry so
 QEMU GDB can inspect guest registers, walk the stack, and read the failing entry.
+
+### Legacy CPU (CMPXCHG16B / PREFETCHW)
+
+#### `ntoskrnl.cx16` (legacy alias: `kernel_cx16`) — Windows NT Kernel — CMPXCHG16B / LAHF / PREFETCHW Emulation
+
+- **File:** [`patches/ntoskrnl/cx16.popf`](../patches/ntoskrnl/cx16.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Enables Windows 10/11 x64 to boot on CPUs without CMPXCHG16B, LAHF/SAHF, PREFETCHW, CET, XSAVE, or RDRAND.
+
+##### `cpuid_required` — Clear the mandatory flag for CMPXCHG16B in the CPUID requirement table (`option: patch_cx16_requirements`, default `true`)
+
+- **Applies:** Windows 10 / 11 x64 ntoskrnl.exe
+
+Windows' CPU feature requirements table marks CMPXCHG16B as mandatory.  The
+record exists in two layouts (0x20-byte and 0x18-byte records); clear the
+mandatory byte in whichever layout is present first.  The signature is matched
+by content rather than by a hardcoded RVA so it tracks Windows updates.
+
+##### `lax_required` — Clear the mandatory flag for LAHF/SAHF in the CPUID requirement table (`option: patch_cx16_requirements`, default `true`)
+
+- **Applies:** Windows 10 / 11 x64 ntoskrnl.exe
+
+The same requirement table marks LAHF/SAHF as mandatory.  Clear that flag as
+well so the processor-feature gate does not bugcheck 0x5D before the #UD
+handler is installed.  Both record layouts are handled by content signature.
+
+##### `sddl_quirk` — Optional 10586 SDDL ControlLookup compatibility quirk (`option: sddl_quirk`, default `false`)
+
+- **Applies:** Windows 10 1511 (10586) only; not a CPU feature flag
+
+The verified 10586 image has one byte of the SDDL ControlLookup "P" entry
+cleared (RVA 0x255E95, 0x20 -> 0).  This is not a CPU feature flag; clearing it
+changes SDDL parsing.  It is therefore opt-in and only useful when reproducing
+that exact image.
+
+##### `prefetchw` — Neutralise PREFETCHW in ntoskrnl (`option: patch_prefetchw`, default `true`)
+
+
+Delegates to ntoskrnl/prefetchw.popf (CMPXCHG16B patcher also neutralises PREFETCHW).
+
+##### `legacy_cpu_features` — Apply non-CX16 legacy CPU feature bypasses (`option: patch_cpu_features`, default `true`)
+
+
+Delegates to ntoskrnl/legacy_cpu.popf (XSAVE/CET/KVA-shadow/RDRAND).
+
+##### `feature_gates` — NOP KiSetFeatureBits CPU feature branches that lead to bugcheck 0x5D (`option: patch_feature_gates`, default `true`)
+
+- **Applies:** Windows 10 / 11 x64 ntoskrnl.exe
+
+The branches discovered from KiSetFeatureBits (or supplied with -O gates=...)
+guard feature exits that bugcheck 0x5D on unsupported CPUs.  NOPing them lets
+the kernel continue with the emulated-feature availability flags instead of
+stopping at the CPU requirement check.  Build-specific RVAs are derived from
+public PDB symbols and validated against the 0x5D cold blocks; use
+-O signature_gates=true to keep KiSetProcessorSignature branches as well.
+
+##### `cx16_emulation` — Install CMPXCHG16B and LAHF/SAHF emulation shim + #UD hook (`option: emulate_cx16`, default `true`)
+
+- **Applies:** Windows 10 / 11 x64 ntoskrnl.exe
+- **Assembly source:** [`patches/asm/cx16_shim_x64.s`](../patches/asm/cx16_shim_x64.s), [`patches/asm/cx16_tramp_x64.s`](../patches/asm/cx16_tramp_x64.s), [`patches/asm/lahf_stub_x64.s`](../patches/asm/lahf_stub_x64.s), [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
+
+All `lock cmpxchg16b` instructions in executable sections are wired to a
+per-addressing-form thunk calling the shared 128-bit CAS worker, and
+KiInvalidOpcodeFault is wired to a trampoline so user-mode #UDs for CMPXCHG16B,
+LAHF, SAHF, and PREFETCHW are emulated.
+
+By default (`runtime_cpuid=true`), the redirects and #UD hook are installed via
+the boot-time CPUID dispatcher at AddressOfEntryPoint: CPUs advertising native
+CMPXCHG16B (`CPUID.01h:ECX[13]`), LAHF_LM (`CPUID.80000001h:ECX[0]`), and
+PREFETCHW (`CPUID.80000001h:ECX[8]`) disable the corresponding workarounds and
+execute native hardware instructions with zero overhead.
+
+#### `ntoskrnl.legacy_cpu` (legacy alias: `kernel_legacy_cpu`) — Windows NT Kernel — Runtime CPUID-Gated Legacy CPU Feature Bypasses
+
+- **File:** [`patches/ntoskrnl/legacy_cpu.popf`](../patches/ntoskrnl/legacy_cpu.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Guards XSAVE, CET, shadow-stack, KVA-shadow, and RDRAND paths behind runtime CPUID checks.
+
+##### `legacy_features` — Disable XSAVE / CET / shadow-stack / KVA-shadow / RDRAND when absent in CPUID (`option: patch_cpu_features`, default `true`)
+
+- **Applies:** Windows 10 / 11 x64 on pre-2006 CPUs (Pentium 4 Prescott, early Athlon 64)
+- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
+
+Pentium 4 (Prescott) and first-generation Socket 754 Athlon 64 lack CET,
+XSAVE, RDRAND, CMPXCHG16B, and PREFETCHW. By default (`runtime_cpuid=true`),
+each workaround is applied at boot only when the running CPU actually lacks
+that feature in CPUID:
+  - KiInitializeXSave                 (gated by CPUID.01h:ECX[26] == 0)
+  - KiInitializeKernelShadowStacks    (gated by CPUID.07h.0:ECX[7] == 0)
+  - CET wrmsr 0x6A2 & #UD CET ops     (gated by CPUID.07h.0:ECX[7] == 0)
+  - KiIsKvaShadowDisabled             (gated by missing CX16/LAHF/PREFETCHW)
+  - RDRAND fallback guard             (gated by CPUID.01h:ECX[30] == 0)
+
+Individual groups can be disabled with -O patch_xsave=false,
+-O patch_shadow_stacks=false, -O patch_kva_shadow=false, -O patch_cet=false,
+and -O patch_rdrand=false. Pass -O runtime_cpuid=false for static patching.
+
+#### `ntoskrnl.legacy_timer` (legacy alias: `kernel_timer`) — Windows 11 24H2..26H2 — Legacy Timer & 8254 PIT Restoration
+
+- **File:** [`patches/ntoskrnl/legacy_timer.popf`](../patches/ntoskrnl/legacy_timer.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Restores the PC/AT 8254 PIT timer or applies HPET/APIC/no-HLT timer workarounds for old chipsets.
+
+##### `timer_patches` — Apply the selected legacy timer / chipset workaround (`option: patch_timer`, default `true`)
+
+- **Applies:** Windows 11 24H2..26H2 x64 (27H2 timer layer also covered)
+
+This is the timer companion of the legacy CPU patcher.  Select the mode with
+`-O timer=...`:
+
+  * 8254        (default for this spec) restore the PC/AT 8254 PIT as the
+                timer source: hook HalpHvWatchdogDiscover, replace the
+                timer callbacks with a Mode-2 rate-generator arm stub, and
+                skip the faulty nForce MADT IRQ0->GSI2 override.
+  * hpet        un-blacklist NVIDIA nForce HPET in HalpHpetDiscover.
+  * apic        force HalpApicTimerIsInvariant to return TRUE.
+  * apic-nohlt  same as apic, and also turn the idle HLT paths into NOPs.
+  * none        skip all timer patches.
+
+The 8254 path writes descriptor bytes to .data and a non-paged executable
+trampoline into an existing cave (or adds a fresh non-paged section).  Only
+use 8254 on machines that actually lack a usable HPET / invariant APIC timer.
+
+#### `ntoskrnl.prefetchw` (legacy alias: `kernel_prefetchw`) — Windows NT Kernel — Runtime CPUID-Gated PREFETCHW Neutralisation
+
+- **File:** [`patches/ntoskrnl/prefetchw.popf`](../patches/ntoskrnl/prefetchw.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Neutralises verified PREFETCHW (0F 0D /1) instructions in ntoskrnl.exe only when CPUID lacks PREFETCHW.
+
+##### `prefetchw` — Guard or rewrite verified PREFETCHW (0F 0D /1) instructions (`option: patch_prefetchw`, default `true`)
+
+- **Applies:** Windows 10 / 11 x64 ntoskrnl.exe on CPUs without PREFETCHW
+- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
+
+Pentium 4 (Prescott) and early Socket 754 Athlon 64 CPUs raise #UD on
+PREFETCHW before the kernel installs its exception handler.
+
+Capstone recursive disassembly verifies every real PREFETCHW instruction
+(including REX-prefixed forms) from PE entry, exports, `.pdata` functions, and
+direct control-flow targets so data bytes and mid-instruction displacements are
+never modified.
+
+Modes via `-O prefetchw=auto|force|none`:
+  - `auto`  (default): installs the boot-time CPUID dispatcher at entry point
+    so CPUs advertising `CPUID.80000001h:ECX[8]` (e.g. AMD K10, Broadwell+,
+    Zen) skip the workaround completely and execute native PREFETCHW.
+  - `force`: statically rewrites all verified PREFETCHW sites to `0F 1F /0`.
+  - `none`:  disables the pass completely.
+
+#### `winload.prefetchw` (legacy alias: `winload_prefetchw`) — Windows Boot Loader (x64) — Runtime CPUID-Gated PREFETCHW Neutralisation
+
+- **File:** [`patches/winload/prefetchw.popf`](../patches/winload/prefetchw.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/boot/winload.efi`, `Windows/System32/winload.efi`, `Windows/System32/boot/winload.exe`, `Windows/System32/winload.exe`
+- **Summary:** Neutralises verified PREFETCHW (0F 0D /1) instructions in winload.exe/.efi only when CPUID lacks PREFETCHW.
+
+##### `prefetchw` — Guard or rewrite verified PREFETCHW (0F 0D /1) instructions (`option: patch_prefetchw`, default `true`)
+
+- **Applies:** Windows 10 / 11 x64 winload.exe and winload.efi on CPUs without PREFETCHW
+- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
+
+winload.exe and winload.efi execute PREFETCHW before the kernel installs its
+#UD handler. On CPUs that lack PREFETCHW (Pentium 4 Prescott, early Socket 754
+Athlon 64), this causes a silent reset with no bugcheck or bootlog entry.
+
+Capstone recursive disassembly verifies every real PREFETCHW instruction
+(including REX-prefixed forms like `prefetchw [r8]`) from PE entry, exports,
+`.pdata` functions, and direct control-flow targets.
+
+Modes via `-O prefetchw=auto|force|none`:
+  - `auto`  (default): installs the boot-time CPUID dispatcher at entry point
+    so CPUs advertising `CPUID.80000001h:ECX[8]` (e.g. AMD K10, Broadwell+,
+    Zen) skip the workaround completely and execute native PREFETCHW.
+  - `force`: statically rewrites all verified PREFETCHW sites to `0F 1F /0`.
+  - `none`:  disables the pass completely.

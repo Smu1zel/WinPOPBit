@@ -251,14 +251,14 @@ winload's low PTEs.
 """
 match = "first"
 find = """
-  40 38 37 0F 84 ??*4               # cmp [rdi], sil; jz ...
+  ( 40 38 37 | 80 3F 00 ) 0F 84 ??*4                    # cmp [rdi], sil/0; jz ...
   @hook[
-    40 38 77 01 0F 85 @mapped[ ??*4 ]  # cmp [rdi+1], sil; jnz already_mapped_ok
-    3B CA 0F 84 @notsup[ ??*4 ]        # cmp ecx, edx; jz return_not_supported
+    ( 40 38 77 01 | 80 7F 01 00 ) 0F 85 @mapped[ ??*4 ] # cmp [rdi+1], sil/0; jnz already_mapped_ok
+    3B CA 0F 84 @notsup[ ??*4 ]                         # cmp ecx, edx; jz return_not_supported
   ]
 """
 verify_patched = """
-  40 38 37 0F 84 ??*4
+  ( 40 38 37 | 80 3F 00 ) 0F 84 ??*4
   E9 ??*4 90*13
 """
 detour = { from = "hook", len = 18 }

@@ -167,6 +167,36 @@ write.x = "00"
                 self.assertEqual(r2.patched_count, 0)
                 self.assertEqual(r2.already_patched_count, 2)
 
+    def test_early_bugcheck_x64_display_remap_both_encodings(self):
+        """shared.early_bugcheck matches both Win10/24H2 (sil) and 27H2 Build 29728 (imm8 0)."""
+        spec = load_popf(ROOT / "patches" / "shared" / "early_bugcheck.popf")
+        for label, cmp0, cmp1 in [
+            ("sil_24h2", b"\x40\x38\x37", b"\x40\x38\x77\x01"),
+            ("imm0_27h2", b"\x80\x3f\x00", b"\x80\x7f\x01\x00"),
+        ]:
+            with self.subTest(encoding=label):
+                raw = _make_minimal_x64_pe(text_vsize=0x100, text_raw_size=0x200)
+                # Build synthetic BgpFwLibraryEnable hook site at offset 0x220
+                site = (
+                    cmp0
+                    + b"\x0f\x84"
+                    + struct.pack("<i", 0x40)
+                    + cmp1
+                    + b"\x0f\x85"
+                    + struct.pack("<i", 0x36)
+                    + b"\x3b\xca\x0f\x84"
+                    + struct.pack("<i", 0x20)
+                )
+                raw[0x220 : 0x220 + len(site)] = site
+                with PEImage(raw, fast_load=True) as img:
+                    r1 = apply_popf_to_image(img, spec, verbose=False)
+                    self.assertEqual(r1.patched_count, 1)
+                    self.assertEqual(raw[0x220 + len(cmp0) + 6], 0xE9)
+                    # Second pass must be cleanly idempotent
+                    r2 = apply_popf_to_image(img, spec, verbose=False)
+                    self.assertEqual(r2.patched_count, 0)
+                    self.assertEqual(r2.already_patched_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -196,6 +196,13 @@ WIN8_K32 = {
 targets = [os.path.join(pydir, "python311.dll"), sys.executable] + sorted(
     glob.glob(os.path.join(pydir, "DLLs", "*.pyd"))
 )
+try:
+    import capstone as _cap
+
+    cap_dir = os.path.dirname(os.path.abspath(_cap.__file__))
+    targets.extend(sorted(glob.glob(os.path.join(cap_dir, "**", "*.dll"), recursive=True)))
+except ImportError:
+    pass
 needed_path_syms = set()
 errors = []
 
@@ -234,10 +241,10 @@ print(f"[+] Win7 import audit passed: {len(needed_path_syms)} PathCch import(s) 
 
 def check_dependencies(python_exe: str):
     """
-    Ensures nuitka, pefile, and zstandard are installed in the target Python 3.11 environment.
+    Ensures nuitka, pefile, capstone, and zstandard are installed in the target Python 3.11 environment.
     """
     missing = []
-    for pkg in ["nuitka", "pefile", "zstandard"]:
+    for pkg in ["nuitka", "pefile", "capstone", "zstandard"]:
         try:
             subprocess.run(
                 [python_exe, "-c", f"import {pkg}"],
@@ -277,6 +284,7 @@ def build_executable(
         "--onefile",
         "--assume-yes-for-downloads",
         "--include-package=pefile",
+        "--include-package=capstone",
         "--include-package=src",
         f"--output-dir={build_dir}",
         "--remove-output",

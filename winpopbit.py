@@ -7,8 +7,11 @@ Patches Windows 8 / 8.1 / 10 / 11 binaries and installation ISOs to boot on
 unsupported processors using declarative `.popf` ("POPFile") patch specs and
 device-tree `.profile` build profiles:
 
-  - Windows 11 24H2+ (x64): SSE4.2 requirement bypass (AMD Phenom II / Athlon II
-    / K10, VIA U3xxx), CI bypass, nForce/K10 timer fixes, and Setup bypasses.
+  - Windows 11 24H2..27H2 (x64): Unified runtime CPUID-gated bypass (AMD K10,
+    Core 2, VIA U3xxx, early Athlon 64, Pentium 4 Prescott), CI bypass,
+    HPET/8254/APIC timer fixes, decoupled PREFETCHW pass, and Setup bypasses.
+  - Windows 10 / 11 21H2-23H2 (x64): Runtime CPUID-gated CMPXCHG16B, LAHF/SAHF,
+    and PREFETCHW support for pre-2006 x64 CPUs (Pentium 4, early Athlon 64).
   - Windows 8 / 8.1 / 10 (x86): Hardware NX / PAE bit-63 bypass (Pentium 4
     Willamette/Northwood, Pentium M Banias/Dothan), HAL AP trampoline dynamic
     CPUID check, ReFS cache-line fallback, and Setup/upgrade BCD hooks.
@@ -20,8 +23,14 @@ import os
 import sys
 from pathlib import Path
 
+from src.core.legacy_cpu import PREFETCHW_MODES, TIMER_MODES
 from src.core.popf_loader import discover_popf_files
-from src.core.profile import discover_profiles, load_profile, resolve_profile_path
+from src.core.profile import (
+    Profile,
+    discover_profiles,
+    load_profile,
+    resolve_profile_path,
+)
 from src.iso import build_iso
 from src.patchers import PATCHER_REGISTRY
 from src.utils import get_app_dir, is_windows7_or_newer
@@ -75,6 +84,7 @@ _GROUP_ORDER = {
     "Windows 11 (SSE4.2)": 10,
     "Windows 10 (NX)": 20,
     "Windows 8 / 8.1": 30,
+    "Legacy CPU (CMPXCHG16B / PREFETCHW)": 35,
     "Shared / Setup": 40,
     "Shared / Diagnostics": 50,
 }
@@ -121,11 +131,54 @@ def _ask_yes_no(prompt, default=False):
     return value.lower().startswith("y")
 
 
+_TIMER_CAPABLE_PATCHES = frozenset({"ntoskrnl.legacy_24h2", "ntoskrnl.legacy_timer"})
+_PREFETCHW_CAPABLE_PATCHES = frozenset(
+    {
+        "ntoskrnl.legacy_24h2",
+        "ntoskrnl.cx16",
+        "ntoskrnl.prefetchw",
+        "winload.prefetchw",
+    }
+)
+
+
+def apply_profile_build_overrides(
+    profile: Profile,
+    *,
+    timer: str | None = None,
+    prefetchw: str | None = None,
+    early_bugcheck: bool | None = None,
+) -> None:
+    """Applies CLI / interactive `--timer`, `--prefetchw`, and `--early-bugcheck` overrides."""
+    if timer is not None:
+        timer_val = timer.strip().lower().replace("_", "-")
+        for entry in profile.applies:
+            if entry.patch in _TIMER_CAPABLE_PATCHES:
+                entry.options["timer"] = timer_val
+
+    if prefetchw is not None:
+        pw_val = prefetchw.strip().lower().replace("_", "-")
+        for entry in profile.applies:
+            if entry.patch in ("winload.prefetchw", "ntoskrnl.prefetchw"):
+                entry.options["prefetchw"] = pw_val
+                if pw_val == "none":
+                    entry.enabled = False
+            elif entry.patch in ("ntoskrnl.legacy_24h2", "ntoskrnl.cx16"):
+                entry.options["prefetchw"] = pw_val
+                if entry.patch == "ntoskrnl.cx16" and pw_val == "none":
+                    entry.options["patch_prefetchw"] = False
+
+    if early_bugcheck is not None:
+        for entry in profile.applies:
+            if entry.patch == "shared.early_bugcheck":
+                entry.enabled = bool(early_bugcheck)
+
+
 def _print_header():
     print()
     print(RULE)
-    print("  WinPOPBit - Unsupported CPU patcher for Windows 11 (SSE4.2) and")
-    print("              Windows 10 / 8.x (NX)")
+    print("  WinPOPBit - Unsupported CPU patcher for Windows 11 (SSE4.2 / POPCNT /")
+    print("              CX16 / PREFETCHW) and Windows 10 / 8.x (x64 Legacy & x86 NX)")
     print(RULE)
 
 
@@ -147,15 +200,20 @@ def _menu_build():
     choice = _ask(f"\nSelect a profile [1-{custom_n}]")
     if choice is None:
         return None
+    selected_prof: Profile | None = None
     if choice.isdigit() and 1 <= int(choice) <= len(profiles):
-        prof = profiles[int(choice) - 1]
-        profile_arg = prof.id
-        if prof.notes:
-            print(f"\n  [i] {prof.notes}")
+        selected_prof = profiles[int(choice) - 1]
+        profile_arg = selected_prof.id
+        if selected_prof.notes:
+            print(f"\n  [i] {selected_prof.notes}")
     elif choice == str(custom_n):
         profile_arg = _ask_path("Path to custom .profile file")
         if profile_arg is None:
             return None
+        try:
+            selected_prof = load_profile(profile_arg)
+        except Exception:
+            selected_prof = None
     else:
         print("  [-] Invalid selection.")
         return None
@@ -175,9 +233,82 @@ def _menu_build():
     if index is None:
         return None
 
+    timer_arg: str | None = None
+    prefetchw_arg: str | None = None
+    early_bugcheck_arg: bool | None = None
+
+    if selected_prof is not None:
+        supports_timer = any(
+            a.enabled and a.patch in _TIMER_CAPABLE_PATCHES
+            for a in selected_prof.applies
+        )
+        supports_prefetchw = any(
+            a.enabled and a.patch in _PREFETCHW_CAPABLE_PATCHES
+            for a in selected_prof.applies
+        )
+        eb_entries = [
+            a for a in selected_prof.applies if a.patch == "shared.early_bugcheck"
+        ]
+
+        if supports_timer:
+            print("\n  Motherboard timer mode:")
+            print("  1. hpet       Un-blacklist NVIDIA nForce HPET (default; HPET-capable boards)")
+            print("  2. 8254       PC/AT 8254 PIT (early Athlon 64 / no-HPET nForce3/4 / VIA K8M800)")
+            print("  3. apic       Force invariant APIC timer (Pentium 4 Prescott / Intel 865/910/915)")
+            print("  4. apic-nohlt Invariant APIC timer + disable idle HLT")
+            print("  5. none       Skip all timer workarounds")
+            t_map = {
+                "1": "hpet",
+                "2": "8254",
+                "3": "apic",
+                "4": "apic-nohlt",
+                "5": "none",
+            }
+            t_choice = _ask("Select timer mode [1-5]", default="1")
+            if t_choice is None:
+                return None
+            t_val = t_map.get(t_choice.strip(), t_choice.strip().lower())
+            if t_val not in TIMER_MODES:
+                print(f"  [-] Invalid timer mode '{t_val}'.")
+                return None
+            if t_val != "hpet":
+                timer_arg = t_val
+
+        if supports_prefetchw:
+            print("\n  PREFETCHW handling (ntoskrnl + winload):")
+            print("  1. auto       Runtime CPUID-gated (native PREFETCHW on AMD K10/modern; NOP on P4/early K8)")
+            print("  2. force      Statically rewrite verified PREFETCHW sites to NOP")
+            print("  3. none       Skip the PREFETCHW pass completely")
+            pw_map = {"1": "auto", "2": "force", "3": "none"}
+            pw_choice = _ask("Select PREFETCHW mode [1-3]", default="1")
+            if pw_choice is None:
+                return None
+            pw_val = pw_map.get(pw_choice.strip(), pw_choice.strip().lower())
+            if pw_val not in PREFETCHW_MODES:
+                print(f"  [-] Invalid PREFETCHW mode '{pw_val}'.")
+                return None
+            if pw_val != "auto":
+                prefetchw_arg = pw_val
+
+        if eb_entries:
+            eb_default = any(a.enabled for a in eb_entries)
+            eb_choice = _ask_yes_no(
+                "Restore Phase -1 early boot bugcheck screen?", default=eb_default
+            )
+            if eb_choice != eb_default:
+                early_bugcheck_arg = eb_choice
+
     clean = _ask_yes_no("Force a clean re-extraction of the ISO?", default=False)
 
     args = ["build", "-p", profile_arg, "-i", iso, "-o", output, "--index", index]
+    if timer_arg and timer_arg != "hpet":
+        args += ["--timer", timer_arg]
+    if prefetchw_arg:
+        args += ["--prefetchw", prefetchw_arg]
+    if early_bugcheck_arg is True:
+        args.append("--early-bugcheck")
+    elif early_bugcheck_arg is False:
+        args.append("--no-early-bugcheck")
     if clean:
         args.append("--clean")
 
@@ -281,7 +412,7 @@ def interactive_menu(parser):
 def _interactive_menu_loop(parser):
     while True:
         _print_header()
-        print("  1. Build a patched ISO      Windows 11 / Windows 10 / VIA profiles")
+        print("  1. Build a patched ISO      Win11 unified / VIA / Win10 x64 Legacy / Win10 x86 NX")
         print("  2. Patch a single binary    ntoskrnl, winload, hal, Setup DLLs, ...")
         print("  3. Command-line reference   all options and examples")
         print("  4. Exit")
@@ -324,23 +455,30 @@ build configurations.
 ================================================================================
 COMMON USAGE EXAMPLES:
 ================================================================================
-  # 1. Build a full bootable Windows 11 ISO (default profile: win11_sse42, Index 6):
+  # 1. Build a unified Windows 11 ISO (K10, Core 2, Athlon 64, P4; runtime CPUID-gated):
   python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_Patched.iso --index 6
 
-  # 2. Build a Windows 10 / 8.x x86 NX-bypass ISO:
+  # 2. Same Win11 ISO with 8254 PIT timer (no-HPET Athlon 64 / nForce3/4) or APIC (P4):
+  python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_K8.iso --index 6 --timer 8254
+  python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_P4.iso --index 6 --timer apic
+
+  # 3. Skip the decoupled PREFETCHW pass (or force static NOP rewrites):
+  python winpopbit.py build -i Win11_24H2_x64.iso -o Win11_K10.iso --index 6 --prefetchw none
+
+  # 4. Build a Windows 10 / 11 (21H2-23H2) x64 legacy CPU ISO (P4 Prescott / early Athlon 64):
+  python winpopbit.py build -p win10_x64_legacy -i Win10_22H2_x64.iso -o Win10_x64_Patched.iso --index 1
+
+  # 5. Build a Windows 10 / 8.x x86 NX-bypass ISO:
   python winpopbit.py build -p win10_nx -i Win10_22H2_x86.iso -o Win10_Patched.iso --index 1
 
-  # 3. Build a Windows 11 VIA U3xxx ISO (no replacement DLLs needed):
+  # 6. Build a Windows 11 VIA U3xxx / SSE4.1 ISO (no replacement DLLs needed):
   python winpopbit.py build -p win11_via_u3xxx -i Win11_24H2_x64.iso -o Win11_VIA.iso --index 6
 
-  # 4. Build with a custom .profile file:
-  python winpopbit.py build -p my_custom.profile -i Win11_24H2_x64.iso
-
-  # 5. Patch a standalone binary using a .popf ID (or legacy alias):
-  python winpopbit.py patch ntoskrnl.sse42 -i C:\\path\\to\\ntoskrnl.exe
+  # 7. Patch a standalone binary using a .popf ID (or legacy alias):
+  python winpopbit.py patch ntoskrnl.legacy_24h2 -i C:\\path\\to\\ntoskrnl.exe -O timer=8254
   python winpopbit.py patch ntoskrnl.sse42 -i ntoskrnl.exe -o ntoskrnl_dbg.exe -O debug_loop=true
 
-  # 6. Interactive wizard:
+  # 8. Interactive wizard:
   python winpopbit.py
         """,
     )
@@ -420,7 +558,26 @@ COMMON USAGE EXAMPLES:
         dest="profile",
         default="win11_sse42",
         metavar="PROFILE",
-        help="Build profile name (e.g. 'win11_sse42', 'win11_via_u3xxx', 'win10_nx') or path to a custom `.profile` file. [Default: 'win11_sse42']",
+        help="Build profile name (e.g. 'win11_sse42', 'win11_via_u3xxx', 'win10_x64_legacy', 'win10_nx') or path to a custom `.profile` file. [Default: 'win11_sse42']",
+    )
+    build_parser.add_argument(
+        "--timer",
+        choices=list(TIMER_MODES),
+        default=None,
+        help="Override motherboard timer workaround for Windows 11 profiles (hpet, 8254, apic, apic-nohlt, none). [Default: profile setting ('hpet')]",
+    )
+    build_parser.add_argument(
+        "--prefetchw",
+        choices=list(PREFETCHW_MODES),
+        default=None,
+        help="Override PREFETCHW handling for ntoskrnl and winload: 'auto' (runtime CPUID-gated, disabled on AMD K10/modern), 'force' (static NOP), or 'none' (skip pass). [Default: profile setting ('auto')]",
+    )
+    build_parser.add_argument(
+        "--early-bugcheck",
+        dest="early_bugcheck",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable Phase -1 early boot bugcheck screen restoration (ntoskrnl + winload). [Default: enabled on Win11 profiles, disabled on Win10 profiles]",
     )
     build_parser.add_argument(
         "-b",
@@ -561,6 +718,12 @@ COMMON USAGE EXAMPLES:
             work_dir = os.path.join(app_dir, "build_workspace")
 
         profile = load_profile(profile_path)
+        apply_profile_build_overrides(
+            profile,
+            timer=args.timer,
+            prefetchw=args.prefetchw,
+            early_bugcheck=args.early_bugcheck,
+        )
         print(
             f"[*] Loaded profile '{profile.id}' ({len(profile.applies)} patch rules, "
             f"{len(profile.replaces)} replacements, {len(profile.registry)} registry tweaks) "

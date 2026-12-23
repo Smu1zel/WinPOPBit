@@ -1,10 +1,10 @@
-# Abstract base profile shared by all Windows 11 24H2+ SSE4.2 profiles.
+# Abstract base profile shared by Windows 11 24H2+ profiles.
 # Child profiles inherit everything here via `extends = "_base_win11.profile"`
 # and only add/override what differs for their CPU family (device-tree style).
 
 profile_version = 1
 id              = "_base_win11"
-title           = "Windows 11 24H2+ SSE4.2 Base Profile"
+title           = "Windows 11 24H2+ Unified Unsupported CPU Base Profile"
 abstract        = true
 
 # ---------------------------------------------------------------------------
@@ -13,15 +13,15 @@ abstract        = true
 
 [[apply]]
 id          = "ntoskrnl"
-patch       = "ntoskrnl.sse42"
+patch       = "ntoskrnl.legacy_24h2"
 target      = "Windows/System32/ntoskrnl.exe"
-description = "Windows 11 NT Kernel (Bypasses SSE4.2 CPUID requirement table check & nForce HPET blacklist)"
+description = "Windows 11 24H2..27H2 NT Kernel (Runtime CPUID-gated PREFETCHW/CX16/LAHF/POPCNT/SSSE3/SSE4.1, 0x5D bypasses & timer fixes)"
 [apply.options]
-patch_cpuid                 = true
-patch_kiset                 = false
-patch_nforce_hpet_blacklist = true
-pcat_clk_removal_workaround = false
-debug_loop                  = false
+runtime_cpuid = true
+enable_27h2   = true
+missing       = "cx16,lahf,popcnt,ssse3,sse4.1"
+prefetchw     = "auto"
+timer         = "hpet"
 
 [[apply]]
 id          = "provtool"
@@ -43,12 +43,27 @@ description = "Windows Boot Loader (Bypasses CI filter and preserves nointegrity
 patch_ci_filter    = true
 patch_boot_options = true
 
-# Optional: flip enabled = true to restore the Windows 8.1 Phase -1 early boot
-# bugcheck screen (automatically patches both ntoskrnl.exe and all winload binaries).
+# Decoupled PREFETCHW pass for winload: controlled independently via `--prefetchw auto|force|none`.
+# In `auto` mode, the boot-time CPUID dispatcher skips patching on CPUs with native PREFETCHW (e.g. AMD K10).
+[[apply]]
+id          = "winload_prefetchw"
+patch       = "winload.prefetchw"
+targets     = [
+  "Windows/System32/boot/winload.efi",
+  "Windows/System32/winload.efi",
+  "Windows/System32/boot/winload.exe",
+  "Windows/System32/winload.exe",
+]
+description = "Windows Boot Loader PREFETCHW (Runtime CPUID-gated; disabled automatically on CPUs with PREFETCHW)"
+[apply.options]
+prefetchw = "auto"
+
+# Restore the Windows 8.1-style Phase -1 early boot bugcheck screen (automatically
+# patches both ntoskrnl.exe and all winload binaries; toggle via --no-early-bugcheck).
 [[apply]]
 id          = "early_bugcheck"
 patch       = "shared.early_bugcheck"
-enabled     = false
+enabled     = true
 targets     = [
   "Windows/System32/ntoskrnl.exe",
   "Windows/System32/boot/winload.efi",

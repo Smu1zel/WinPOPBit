@@ -22,6 +22,8 @@ import struct
 from collections.abc import Callable
 from typing import Any
 
+from . import legacy_cpu, symbols
+from .fixups import apply_cave_fixups
 from .pattern import parse_byte_block
 from .pe_image import IMAGE_SCN_MEM_EXECUTE, PEImage
 
@@ -48,51 +50,6 @@ def early_bugcheck_section_priority(name: str) -> int:
     if name == "TRANSIT":
         return 2
     return 3
-
-
-def apply_cave_fixups(
-    payload: bytearray,
-    cave_rva: int,
-    fixups: list[dict[str, Any]],
-    symbols: dict[str, int],
-    img: PEImage,
-) -> str | None:
-    """
-    Applies symbolic relocation fixups (`rel32`, `rva32`, `delta32`) inside a cave payload.
-    Returns `None` on success, or an error string on failure.
-    """
-    for fx in fixups:
-        fx_off = int(fx["offset"])
-        kind = fx.get("kind", "rel32")
-        target_expr = str(fx["target"]).strip()
-        addend = int(fx.get("addend", 0))
-        if target_expr in symbols:
-            target_rva = symbols[target_expr] + addend
-        elif target_expr.startswith("$IAT(") and target_expr.endswith(")"):
-            iat_sym = target_expr[5:-1]
-            dll_sub = None
-            if "!" in iat_sym:
-                dll_sub, iat_sym = iat_sym.split("!", 1)
-            va = img.find_import_iat_va(iat_sym, dll_substr=dll_sub, delay_first=True)
-            if va is None:
-                return f"Fixup IAT symbol '{iat_sym}' not found."
-            target_rva = (va - img.image_base) + addend
-        else:
-            return f"Unknown fixup target '{target_expr}'"
-
-        if kind == "rel32":
-            next_rva = cave_rva + fx_off + 4
-            struct.pack_into("<i", payload, fx_off, target_rva - next_rva)
-        elif kind == "rva32":
-            struct.pack_into("<I", payload, fx_off, target_rva)
-        elif kind == "delta32":
-            if "base" not in fx:
-                return f"delta32 fixup at 0x{fx_off:X} missing required 'base' offset"
-            base_rva = cave_rva + int(fx["base"])
-            struct.pack_into("<i", payload, fx_off, target_rva - base_rva)
-        else:
-            return f"Unsupported fixup kind '{kind}'"
-    return None
 
 
 @register_op("clear_table_bit63")
@@ -911,3 +868,67 @@ def op_setupplatform_bcd_hook(
         "skipped",
         f"Unsupported machine 0x{img.machine:04X} for setupplatform_bcd.",
     )
+
+
+# ---------------------------------------------------------------------------
+# Legacy-CPU operations (CMPXCHG16B / PREFETCHW / CET / XSAVE / KVA-shadow)
+# ---------------------------------------------------------------------------
+def _legacy_symbols(img: PEImage, options: dict[str, Any]) -> dict[str, int]:
+    use = options.get("use_symbols", True)
+    if isinstance(use, str):
+        use = use.strip().lower() not in ("", "0", "false", "no", "off")
+    if not use:
+        return {}
+    return symbols.resolve(img)
+
+
+@register_op("prefetchw_scan")
+def op_prefetchw_scan(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Neutralise verified PREFETCHW instructions (runtime CPUID-gated by default)."""
+    return legacy_cpu.neutralize_prefetchw(img, params, options)
+
+
+@register_op("legacy_cpu_features")
+def op_legacy_cpu_features(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Disable XSAVE/CET/shadow-stack/KVA-shadow/RDRAND use on pre-2006 CPUs."""
+    return legacy_cpu.patch_cpu_features(
+        img, _legacy_symbols(img, options), params, options
+    )
+
+
+@register_op("kernel_feature_gates")
+def op_kernel_feature_gates(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """NOP the KiSetFeatureBits branches that bugcheck 0x5D on unsupported CPUs."""
+    return legacy_cpu.patch_feature_gates(img, _legacy_symbols(img, options), options)
+
+
+@register_op("kernel_cx16_emulation")
+def op_kernel_cx16_emulation(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Install the ring-0 CMPXCHG16B/LAHF/SAHF emulation shim and #UD hook."""
+    return legacy_cpu.patch_cx16_emulation(
+        img, _legacy_symbols(img, options), params, options
+    )
+
+
+@register_op("kernel_timer_patches")
+def op_kernel_timer_patches(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Apply legacy 24H2..27H2 timer patches (HPET/APIC/no-HLT/8254 PIT)."""
+    return legacy_cpu.apply_timer_patches_op(img, params, options)
+
+
+@register_op("kernel_legacy_24h2")
+def op_kernel_legacy_24h2(
+    img: PEImage, params: dict[str, Any], options: dict[str, Any]
+) -> tuple[str, str]:
+    """Apply the Win11 24H2..27H2 runtime CPUID-gated legacy CPU bundle."""
+    return legacy_cpu.apply_legacy_24h2_op(img, params, options)

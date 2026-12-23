@@ -25,6 +25,7 @@ MACHINE_AMD64 = 0x8664
 
 IMAGE_SCN_CNT_CODE = 0x00000020
 IMAGE_SCN_MEM_DISCARDABLE = 0x02000000
+IMAGE_SCN_MEM_NOT_PAGED = 0x08000000
 IMAGE_SCN_MEM_EXECUTE = 0x20000000
 IMAGE_SCN_MEM_READ = 0x40000000
 
@@ -89,8 +90,11 @@ class PEImage:
     and executable code-cave allocation.
     """
 
-    def __init__(self, data: bytearray, *, fast_load: bool = True):
+    def __init__(
+        self, data: bytearray, *, fast_load: bool = True, path: str | None = None
+    ):
         self.data = data
+        self.path = path
         self.pe = pefile.PE(data=bytes(data), fast_load=fast_load)
         self._exports: dict[str, int] | None = None
         self._imports_parsed = not fast_load
@@ -102,7 +106,7 @@ class PEImage:
     @classmethod
     def from_file(cls, path: str, *, fast_load: bool = True) -> PEImage:
         with open(path, "rb") as f:
-            return cls(bytearray(f.read()), fast_load=fast_load)
+            return cls(bytearray(f.read()), fast_load=fast_load, path=path)
 
     def close(self) -> None:
         if self.pe is not None:
@@ -144,6 +148,23 @@ class PEImage:
 
     def offset_to_rva(self, offset: int) -> int:
         return self.pe.get_rva_from_offset(offset)
+
+    def reload(self) -> None:
+        """Re-parses `self.pe` from `self.data` after structural header/section edits."""
+        if self.pe is not None:
+            self.pe.close()
+        self.pe = pefile.PE(data=bytes(self.data), fast_load=True)
+        self._exports = None
+        self._imports_parsed = False
+        self._pdata = None
+
+    def set_entrypoint_rva(self, new_rva: int) -> int:
+        """Updates `OptionalHeader.AddressOfEntryPoint` and returns the previous RVA."""
+        old_rva = int(self.pe.OPTIONAL_HEADER.AddressOfEntryPoint)
+        opt_off = self.pe.OPTIONAL_HEADER.get_file_offset()
+        struct.pack_into("<I", self.data, opt_off + 16, int(new_rva) & 0xFFFFFFFF)
+        self.pe.OPTIONAL_HEADER.AddressOfEntryPoint = int(new_rva) & 0xFFFFFFFF
+        return old_rva
 
     def entrypoint_rva(self) -> int:
         return self.pe.OPTIONAL_HEADER.AddressOfEntryPoint
@@ -547,6 +568,17 @@ class PEImage:
         if found is not None or not allow_append_section:
             return found
 
+        return self.append_exec_section(needed, section_name=section_name)
+
+    def append_exec_section(
+        self, needed: int, *, section_name: bytes = b".wpop"
+    ) -> tuple[Any, int, int, str] | None:
+        """
+        Appends a fresh, non-pageable executable PE section holding at least
+        `needed` bytes and returns `(None, raw_offset, rva, section_name)`.
+
+        Used when no existing executable section has a large enough tail cave.
+        """
         last_sec = self.pe.sections[-1]
         new_sec_hdr_off = last_sec.get_file_offset() + 40
         if new_sec_hdr_off + 40 > self.pe.OPTIONAL_HEADER.SizeOfHeaders:
@@ -576,6 +608,22 @@ class PEImage:
 
         new_raw_size = align_up(max(needed, 0x200), file_align)
         new_vsize = align_up(needed, 16)
+        characteristics = (
+            IMAGE_SCN_CNT_CODE
+            | IMAGE_SCN_MEM_EXECUTE
+            | IMAGE_SCN_MEM_READ
+            | IMAGE_SCN_MEM_NOT_PAGED
+        )
+
+        # Windows 11 24H2+ MiVerifyKernelSectionLayout enforces that any RWX
+        # permission change or non-discardable section following a discardable
+        # section (such as .reloc) begins on a 2 MB (0x200000) boundary while
+        # remaining virtually contiguous with the previous section.
+        has_2mb_layout = self.is_x64 and any(
+            s.VirtualAddress == 0x200000
+            or s.Name.rstrip(b"\x00").startswith(b"Pad")
+            for s in self.pe.sections
+        )
         new_va = align_up(
             max(
                 s.VirtualAddress + max(s.Misc_VirtualSize, s.SizeOfRawData)
@@ -583,14 +631,22 @@ class PEImage:
             ),
             sec_align,
         )
+        if has_2mb_layout:
+            last_ch = last_sec.Characteristics
+            rwx_changed = (last_ch & 0xE0000000) != (characteristics & 0xE0000000)
+            disc_to_nondisc = bool(last_ch & IMAGE_SCN_MEM_DISCARDABLE)
+            if (rwx_changed or disc_to_nondisc) and (new_va & 0x1FFFFF) != 0:
+                new_va = align_up(new_va, 0x200000)
+                padded_last_vsize = new_va - last_sec.VirtualAddress
+                struct.pack_into(
+                    "<I", self.data, last_sec.get_file_offset() + 8, padded_last_vsize
+                )
+
         new_size_of_image = align_up(new_va + new_vsize, sec_align)
 
         self.data.extend(b"\x00" * new_raw_size)
 
         sec_name_8 = section_name[:8].ljust(8, b"\x00")
-        characteristics = (
-            IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ
-        )
         hdr = struct.pack(
             "<8sIIIIIIHHI",
             sec_name_8,
@@ -612,6 +668,7 @@ class PEImage:
         )
         opt_off = self.pe.OPTIONAL_HEADER.get_file_offset()
         struct.pack_into("<I", self.data, opt_off + 56, new_size_of_image)
+        self.reload()
 
         return (None, new_raw_ptr, new_va, section_name.decode("latin1"))
 

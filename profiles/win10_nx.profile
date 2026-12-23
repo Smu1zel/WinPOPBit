@@ -8,7 +8,7 @@ id              = "win10_nx"
 title           = "Windows 10 / 8.1 / 8 x86  -  NX bypass (Pentium 4, Pentium M...)"
 summary         = "Full x86 NX / PAE bit-63 bypass for Windows 8, 8.1, and 10 (1507 - 22H2 / 21390+)."
 notes           = "After install you may need 'nx AlwaysOff' and 'nointegritychecks Yes' in the BCD."
-order           = 30
+order           = 40
 
 # ---------------------------------------------------------------------------
 # Kernel, Boot Loaders, HAL, and Storage Drivers
