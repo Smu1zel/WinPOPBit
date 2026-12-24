@@ -1,0 +1,59 @@
+{
+  "fixed_assets": {
+    "popcnt": {
+      "bytes": 2977,
+      "sha256": "2d70b83b6f02d5be1ce65020f396bdf4b62abeabff3223ed9d995d23e44cfd2e",
+      "original_source_sha256": "de247b97a919e5bccc0e6ea702a13e546480aa8f4837921c3ee5715d2f3913a0"
+    },
+    "ssse3_sse41": {
+      "bytes": 5089,
+      "sha256": "e9774e596e32a55ecad01ad07fc0d86328bfd722325452a086490e5891b9dc0b",
+      "original_source_sha256": "2bf9064b4f9e8e767123c2a36db3ca1a7453105e4ce0421e9fadee4098ff7dfc"
+    },
+    "pit8254": {
+      "bytes": 256,
+      "sha256": "b8ec1634091b832beede73924a3190888f0a5e2676248c6112c3dad6ba5655aa",
+      "original_source_sha256": "3ce42d2381bff309bda0e0ca75c60c033fede70a88c5320fab885fafc8adf5bc"
+    }
+  },
+  "qualified_payloads": {
+    "shim": {
+      "length": 288,
+      "normalised_sha256": "f5c2fa426d8e98868faef53eb3a2e01012978c87a20e8e203022a0ae4c0300cc",
+      "relocation_offsets": [
+        25
+      ],
+      "original_blob_sha256": "557772c0ea0d740b0c2212c777a63c0f40aa622ed95bb2e90a68ed35a19fabac",
+      "original_blob_length": 288
+    },
+    "tramp": {
+      "length": 282,
+      "normalised_sha256": "49a145e15b09741c88efd91abf152cfb8bdc31a177519eb4a64af19a51a7ce55",
+      "relocation_offsets": [
+        62,
+        73,
+        212,
+        278
+      ],
+      "original_blob_sha256": "a4159d594eddbd0a64a00da5fb07b05447ef6ec378f8958703b53f9f834429e8",
+      "original_blob_length": 288
+    },
+    "lahf": {
+      "length": 113,
+      "normalised_sha256": "c4a2361dc012947fd0efdfc9f13afa2935024392cd4603663868650bd9ec67c2",
+      "relocation_offsets": [],
+      "original_blob_sha256": "9faff23a3e445e3344710af4d3cda57e6950463d7d9d933f491787cd30554ceb",
+      "original_blob_length": 128
+    },
+    "generic": {
+      "length": 710,
+      "normalised_sha256": "f3343dd2a385d709925c10d1e685068bd00036dfe15b6023f6d2259b8d506b27",
+      "relocation_offsets": [
+        398,
+        706
+      ],
+      "original_blob_sha256": "253b7e382498f2d57640637a82f2a91f2ab961f80847db49c2d27f0c3d58dbd7",
+      "original_blob_length": 710
+    }
+  }
+}

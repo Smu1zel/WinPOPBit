@@ -946,6 +946,9 @@ Capstone recursive disassembly verifies every real PREFETCHW instruction
 (including REX-prefixed forms) from PE entry, exports, `.pdata` functions, and
 direct control-flow targets so data bytes and mid-instruction displacements are
 never modified.
+If raw candidates exist but none can be verified, fail without publishing
+an output. No heuristic fallback is allowed. Existing CPUID dispatcher chains
+are followed to recover original code entrypoints before disassembly.
 
 Modes via `-O prefetchw=auto|force|none`:
   - `auto`  (default): installs the boot-time CPUID dispatcher at entry point
@@ -973,6 +976,9 @@ Athlon 64), this causes a silent reset with no bugcheck or bootlog entry.
 Capstone recursive disassembly verifies every real PREFETCHW instruction
 (including REX-prefixed forms like `prefetchw [r8]`) from PE entry, exports,
 `.pdata` functions, and direct control-flow targets.
+If candidates exist but none are verifiable, fail without publishing an output;
+there is no heuristic fallback. Follow known CPUID dispatchers to the original
+entrypoint when another pass has already installed one.
 
 Modes via `-O prefetchw=auto|force|none`:
   - `auto`  (default): installs the boot-time CPUID dispatcher at entry point

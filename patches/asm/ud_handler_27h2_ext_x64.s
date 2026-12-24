@@ -1828,6 +1828,8 @@ ud_ext_entry:
 .L_done:
     mov [rbp + FRAME_RIP], rsi
     cli
+    /* Consume the completed fault's RF; preserve every other saved flag. */
+    and dword ptr [rbp + FRAME_RFLAGS], ~0x10000
     movdqu xmm0,  [rbp + LOCAL_XMM + 0x00]
     movdqu xmm1,  [rbp + LOCAL_XMM + 0x10]
     movdqu xmm2,  [rbp + LOCAL_XMM + 0x20]
@@ -1869,6 +1871,14 @@ ud_ext_entry:
     jz .L_no_swapgs_done
     swapgs
 .L_no_swapgs_done:
+    /* Hardware steps IRET itself so #DB observes the original next RIP and
+     * original privilege/GS, with the real IDT/IST frame and DR6.BS. */
+    test dword ptr [rsp + 0x10], 0x100
+    jz .L_iret_done
+    pushfq
+    or qword ptr [rsp], 0x100
+    popfq
+.L_iret_done:
     iretq
 
 /* =========================================================================

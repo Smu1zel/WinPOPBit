@@ -226,11 +226,11 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
             self.assertEqual(img.data[0x40B], 0x90)
             self.assertEqual(img.data[0x410], 0xE9)
 
-    def test_cx16_magic_is_idempotent(self):
+    def test_cx16_marker_alone_is_not_a_verified_installation(self):
         text = legacy_cpu.CX16_MAGIC + b"\x90" * 0x100
         with PEImage(_make_x64_pe(text), fast_load=True) as img:
             status, _ = legacy_cpu.patch_cx16_emulation(img, {}, {}, {})
-            self.assertEqual(status, "already_patched")
+            self.assertEqual(status, "error")
 
     def test_legacy_24h2_without_svm_sig_defers_workarounds_to_runtime_table(self):
         """Regression test for cet_sig UnboundLocalError + runtime CPUID gating."""
@@ -291,6 +291,20 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                 bytes.fromhex("010000000000000000001000020000000c00000000000000"),
                 img.data,
             )
+            installed = bytes(img.data)
+            status, message = legacy_cpu.apply_legacy_24h2_op(
+                img,
+                rule.params,
+                {
+                    "handler_rva": 0x1010,
+                    "timer": "hpet",
+                    "prefetchw": "none",
+                    "use_symbols": False,
+                    "runtime_cpuid": True,
+                },
+            )
+            self.assertEqual(status, "already_patched", message)
+            self.assertEqual(bytes(img.data), installed)
 
     def test_27h2_sse_cave_two_pass_sizing_never_overflows(self):
         """Regression test for Build 29728 27H2 SSE cave overflow when thunks exceed 32B."""

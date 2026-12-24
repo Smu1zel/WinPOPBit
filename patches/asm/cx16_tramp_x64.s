@@ -1,25 +1,12 @@
-/*
- * KiInvalidOpcodeFault #UD trampoline for CMPXCHG16B / LAHF / SAHF.
- *
- * Installed over KiInvalidOpcodeFault's 5-byte prologue.  It decodes the
- * faulting instruction, emulates LOCK CMPXCHG16B through the shim's R10/R11
- * thunks, dispatches LAHF/SAHF to the dedicated stub, and otherwise restores
- * the original prologue and tail-jumps back to the intercepted function.
- *
- * External rel32 targets are supplied by the patcher:
- *   worker -> CMPXCHG16B shim worker entry
- *   r11    -> PREFETCHW-style user/shadow path thunk for R11
- *   r10    -> thunk for R10
- *   lahf   -> LAHF/SAHF stub
- *   back   -> KiInvalidOpcodeFault + 5 (the conventional resume address)
- */
-
+/* #UD trampoline. LAHF/SAHF accept ignored 66/67 prefixes with a 15-byte
+ * total instruction bound. r8 points at the accepted opcode; saved RIP stays
+ * intact on fallback. The companion stub publishes opcode+1 on success.
+ * Frame after four pushes: RIP +0x20, CS +0x28, RFLAGS +0x30. */
 .intel_syntax noprefix
 .code64
 .text
-
-.globl cx16_tramp
-cx16_tramp:
+.globl tramp
+tramp:
     push r8
     push r9
     push r10
@@ -72,12 +59,29 @@ cx16_tramp:
 83: add  r11d, 4
 84: add  qword ptr [rsp+0x20], r11
     jmp  6f
-87: cmp  byte ptr [r8], 0x9F
+87: mov  r9d, 15
+89: dec  r9d
+    # LAHF/SAHF ignore operand/address-size overrides. Keep the saved RIP
+    # intact until the opcode is accepted, including on the fallback path.
+    cmp  byte ptr [r8], 0x66
+    je   90f
+    cmp  byte ptr [r8], 0x67
+    je   90f
+    cmp  byte ptr [r8], 0x9F
     je   88f
     cmp  byte ptr [r8], 0x9E
     jne  9f
-88: jmp  __popf_sym_lahf
-6:  mov  r9, qword ptr [rsp+0x28]
+88: jmp __popf_sym_lahf
+90: inc  r8
+    # A valid x86 instruction has at most 15 bytes, including its opcode.
+    test r9d, r9d
+    jnz  89b
+    jmp  9f
+6:  cli
+    # The fault was consumed, so do not suppress the next instruction's
+    # execution breakpoint with the RF that #UD pushed automatically.
+    and  dword ptr [rsp+0x30], ~0x10000
+    mov  r9, qword ptr [rsp+0x28]
     test r9b, 3
     jz   85f
     swapgs
@@ -85,6 +89,15 @@ cx16_tramp:
     pop  r10
     pop  r9
     pop  r8
+    # Arm TF for IRET itself, after restoring every GPR and GS. Hardware
+    # then delivers #DB at the completed instruction's next RIP, using the
+    # real IDT/IST and DR6.BS. No handler instruction may follow POPFQ.
+    test dword ptr [rsp+0x10], 0x100
+    jz   86f
+    pushfq
+    or   qword ptr [rsp], 0x100
+    popfq
+86:
     iretq
 9:  mov  r10, qword ptr [rsp+0x28]
     test r10b, 3
@@ -96,5 +109,6 @@ cx16_tramp:
     pop  r8
     sub  rsp, 8
     push rbp
-    jmp  __popf_sym_back
+    jmp __popf_sym_back
+
 __popf_end:
