@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import struct
+import pefile
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -19,6 +20,8 @@ from .ops import OP_REGISTRY, apply_cave_fixups, early_bugcheck_section_priority
 from .pattern import BytePattern, PatternMatch, parse_byte_block
 from .pe_image import PEImage, fix_pe_checksum
 from .popf_loader import PatchRule, PopfSpec, discover_popf_files, load_popf
+
+ENGINE_FEATURES = frozenset({"call_caves_v1", "bounded_exec_caves_v1"})
 
 
 class PatchStatus(Enum):
@@ -669,8 +672,71 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
     """Allocates an executable cave, resolves symbolic fixups, and installs a detour."""
     cave = rule.cave
     detour = rule.detour or {}
+    kind = detour.get("kind", "jmp")
+    if kind not in ("jmp", "call"):
+        return (PatchStatus.FAILED_ERROR, 0, f"Unsupported detour kind {kind!r}.")
+    expected_targets = {
+        str(item["target"]): int(item["rva"])
+        for item in cave.get("expected_targets", [])
+    }
+    if kind == "call" and set(expected_targets) != {
+        str(fx["target"]) for fx in cave.get("fixups", [])
+    }:
+        return (PatchStatus.FAILED_ERROR, 0, "CALL cave fixups require exact expected_targets.")
     magic = cave.get("magic", "").encode("latin1")
     if magic and magic in img.data:
+        if kind == "call":
+            # A marker alone is insufficient: verify the call, companion writes,
+            # and payload at the actual destination before reporting idempotency.
+            if not rule.verify_patched:
+                return (PatchStatus.FAILED_ERROR, 0, "CALL cave requires verify_patched.")
+            start, end = _section_bounds(img, rule.section)
+            hits = list(BytePattern.compile(rule.verify_patched, resolver=img).finditer(img.data, start, end))
+            if len(hits) != 1:
+                return (PatchStatus.FAILED_ERROR, 0, "CALL cave marker has no unique patched call site.")
+            hook = hits[0].marks.get(detour.get("from", "hook"))
+            if hook is None or hook[1] - hook[0] != 5 or img.data[hook[0]] != 0xE8:
+                return (PatchStatus.FAILED_ERROR, 0, "Invalid installed CALL cave hook.")
+            try:
+                target_rva, target_off = img.follow_rel32(hook[0] + 1)
+            except (ValueError, IndexError, pefile.PEFormatError):
+                return (PatchStatus.FAILED_ERROR, 0, "Installed CALL cave target is invalid.")
+            expected = bytearray(parse_byte_block(cave["payload"], resolver=img))
+            if not expected.endswith(magic):
+                expected.extend(magic)
+            if target_off < 0 or target_off + len(expected) > len(img.data):
+                return (PatchStatus.FAILED_ERROR, 0, "Installed CALL cave is outside the image.")
+            ignored = set()
+            for fx in cave.get("fixups", []):
+                offset = int(fx["offset"])
+                if not (0 <= offset <= len(expected) - 4):
+                    return (PatchStatus.FAILED_ERROR, 0, "CALL cave fixup is outside its payload.")
+                fixup_kind = fx.get("kind", "rel32")
+                if fixup_kind == "rel32":
+                    resolved = target_rva + offset + 4 + struct.unpack_from("<i", img.data, target_off + offset)[0]
+                elif fixup_kind == "rva32":
+                    resolved = struct.unpack_from("<I", img.data, target_off + offset)[0]
+                elif fixup_kind == "delta32" and "base" in fx:
+                    resolved = target_rva + int(fx["base"]) + struct.unpack_from("<i", img.data, target_off + offset)[0]
+                else:
+                    return (PatchStatus.FAILED_ERROR, 0, "Unsupported installed CALL cave fixup.")
+                if resolved != expected_targets[str(fx["target"])] + int(fx.get("addend", 0)):
+                    return (PatchStatus.FAILED_ERROR, 0, "Installed CALL cave external target changed.")
+                ignored.update(range(offset, offset + 4))
+            if any(img.data[target_off + i] != byte for i, byte in enumerate(expected) if i not in ignored):
+                return (PatchStatus.FAILED_ERROR, 0, "Installed CALL cave payload does not match.")
+            required_flags = int(cave.get("required_characteristics", 0))
+            forbidden_flags = int(cave.get("forbidden_characteristics", 0))
+            if not any(
+                s.Characteristics & 0x20000000
+                and s.Characteristics & required_flags == required_flags
+                and not s.Characteristics & forbidden_flags
+                and s.Name.decode("latin1").rstrip("\x00") not in cave.get("excluded_sections", [])
+                and s.VirtualAddress <= target_rva
+                and target_rva + len(expected) <= s.VirtualAddress + s.Misc_VirtualSize
+                for s in img.sections
+            ):
+                return (PatchStatus.FAILED_ERROR, 0, "Installed CALL cave is not mapped executable code.")
         return (
             PatchStatus.ALREADY_PATCHED,
             1,
@@ -692,7 +758,7 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
         if not _check_exclusions(img.data, m, rule, img)
     ]
     if not matches:
-        if rule.verify_patched:
+        if rule.verify_patched and kind != "call":
             vp = BytePattern.compile(rule.verify_patched, resolver=img)
             hit = vp.search(img.data, start, end)
             if hit is not None:
@@ -716,8 +782,31 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
     patch_len = int(detour.get("len", hook_end - hook_off))
     if patch_len < 5:
         return (PatchStatus.FAILED_ERROR, 0, f"detour length {patch_len} < 5 bytes")
+    if kind == "call" and (patch_len != 5 or hook_end - hook_off != 5):
+        return (PatchStatus.FAILED_ERROR, 0, "CALL detours must replace exactly one five-byte site.")
+    if kind == "call" and (not magic or not rule.verify_patched):
+        return (PatchStatus.FAILED_ERROR, 0, "CALL detours require magic and verify_patched.")
+
+    companion_writes = {}
+    if kind == "call":
+        if rule.write is not None and not isinstance(rule.write, dict):
+            return (PatchStatus.FAILED_ERROR, 0, "CALL cave writes must reference named spans.")
+        spans = [(hook_off, hook_off + patch_len)]
+        for name, text in (rule.write or {}).items():
+            if name not in m.marks:
+                return (PatchStatus.FAILED_ERROR, 0, f"Missing CALL cave write mark {name!r}.")
+            lo, hi = m.marks[name]
+            data = parse_byte_block(text, resolver=img)
+            if len(data) != hi - lo or not (0 <= lo <= hi <= len(img.data)):
+                return (PatchStatus.FAILED_ERROR, 0, f"Invalid CALL cave write span {name!r}.")
+            if any(lo < b and a < hi for a, b in spans):
+                return (PatchStatus.FAILED_ERROR, 0, "CALL cave write spans overlap.")
+            spans.append((lo, hi))
+            companion_writes[name] = data
 
     payload = bytearray(parse_byte_block(cave["payload"], resolver=img))
+    if kind == "call" and any(not (0 <= int(fx["offset"]) <= len(payload) - 4) for fx in cave.get("fixups", [])):
+        return (PatchStatus.FAILED_ERROR, 0, "CALL cave fixup is outside its payload.")
     if magic and not payload.endswith(magic):
         payload.extend(magic)
 
@@ -726,7 +815,10 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
     sec_prio = _SECTION_PRIORITIES.get(cave.get("section_priority", ""))
     if alloc_mode == "find_exec_cave":
         cave_info = img.find_exec_cave(
-            len(payload), padding_bytes=pad_bytes, section_priority=sec_prio
+            len(payload), padding_bytes=pad_bytes, section_priority=sec_prio,
+            required_characteristics=int(cave.get("required_characteristics", 0)),
+            forbidden_characteristics=int(cave.get("forbidden_characteristics", 0)),
+            excluded_sections=tuple(cave.get("excluded_sections", ())),
         )
     else:
         cave_info = img.alloc_exec_cave(
@@ -753,6 +845,9 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
             symbols[f"$FOLLOW_REL32(@{m_name})"] = tgt_rva
             symbols[f"@{m_name}_target"] = tgt_rva
 
+    if kind == "call" and any(symbols.get(target) != rva for target, rva in expected_targets.items()):
+        return (PatchStatus.FAILED_ERROR, 0, "CALL cave original external target changed.")
+
     err = apply_cave_fixups(payload, cave_rva, cave.get("fixups", []), symbols, img)
     if err:
         return (PatchStatus.FAILED_ERROR, 0, err)
@@ -760,8 +855,13 @@ def _execute_cave_rule(img: PEImage, rule: PatchRule) -> tuple[PatchStatus, int,
     img.write_cave(sec, cave_off, bytes(payload))
     jmp_rel = cave_rva - (hook_rva + 5)
     img.data[hook_off : hook_off + patch_len] = (
-        b"\xe9" + struct.pack("<i", jmp_rel) + (b"\x90" * (patch_len - 5))
+        (b"\xe8" if kind == "call" else b"\xe9")
+        + struct.pack("<i", jmp_rel)
+        + (b"\x90" * (patch_len - 5))
     )
+    for name, data in companion_writes.items():
+        lo, hi = m.marks[name]
+        img.data[lo:hi] = data
     return (
         PatchStatus.PATCHED,
         1,
