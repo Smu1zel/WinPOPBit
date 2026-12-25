@@ -21,7 +21,6 @@ import os
 import struct
 import urllib.request
 
-from ..utils import urlopen_verified
 
 SYMBOL_SERVER = "https://msdl.microsoft.com/download/symbols"
 _CACHE = os.path.join(
@@ -129,6 +128,10 @@ def download_symbols(img, cache_dir=_CACHE, timeout=30, verbose=False):
     )
     for attempt in range(3):
         try:
+            # Keep the Windows 7 ROOT-store transport; parsing local symbols
+            # and assembling specs must not initialize Windows runtime tools.
+            from ..utils import urlopen_verified
+
             with urlopen_verified(req, timeout=timeout) as r:
                 blob = r.read()
             with open(dst, "wb") as f:

@@ -1486,6 +1486,8 @@ def patch_24h2_26h2_kernel(
         else find_ki_invalid_opcode_fault(pe, pdb_syms)
     )
     ki_ud_off = pe.rva_to_off(ki_ud_rva)
+    if bytes(pe.data[ki_ud_off:ki_ud_off + 5]) != bytes.fromhex("4883ec0855"):
+        raise ValueError("#UD handler prologue does not match the assembly fallback")
     extra_notes: list[str] = []
 
     lock_rva = 0

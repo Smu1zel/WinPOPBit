@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from .atomic_output import write_staged_output
 from .ops import OP_REGISTRY, apply_cave_fixups, early_bugcheck_section_priority
 from .pattern import BytePattern, PatternMatch, parse_byte_block
 from .pe_image import PEImage, fix_pe_checksum
@@ -70,7 +71,7 @@ class PopfResult:
 
 def _arch_matches(img: PEImage, required_arch: str) -> bool:
     if required_arch == "any":
-        return True
+        return img.is_x86 or img.is_x64
     if required_arch == "x86":
         return img.is_x86
     if required_arch == "x64":
@@ -979,9 +980,21 @@ def apply_popf_to_image(
             )
         return result
 
+    original = bytes(img.data)
     for rule in spec.rules:
-        rr = _execute_rule(img, spec, rule, opts)
+        try:
+            rr = _execute_rule(img, spec, rule, opts)
+        except BaseException:
+            img.data[:] = original
+            img.reload()
+            raise
         result.rule_results.append(rr)
+        if result.failed:
+            img.data[:] = original
+            img.reload()
+            if verbose and rr.message:
+                print(f"[-] {rr.message}")
+            break
         if not verbose or rr.status == PatchStatus.SKIPPED_DISABLED or not rr.message:
             continue
         if rr.status == PatchStatus.PATCHED:
@@ -1017,10 +1030,21 @@ def apply_popf_batch_to_file(
         names = ", ".join(s.id for s, _ in specs_and_options)
         print(f"[*] Reading binary ({names}): {input_path}")
 
-    with PEImage.from_file(input_path) as img:
+    try:
+        img = PEImage.from_file(input_path)
+    except (OSError, ValueError) as error:
+        print(f"[-] Failed to read PE input '{input_path}': {error}")
+        return False
+
+    with img:
         all_results: list[tuple[PopfSpec, PopfResult]] = []
         for spec, opts in specs_and_options:
-            res = apply_popf_to_image(img, spec, opts, verbose=verbose)
+            if not _arch_matches(img, spec.arch):
+                print(f"[-] Expected {spec.arch} PE architecture for {spec.id}")
+                return False
+            res = apply_popf_to_image(
+                img, spec, dict(opts, _input_path=input_path), verbose=verbose
+            )
             all_results.append((spec, res))
             if res.failed:
                 return False
@@ -1042,21 +1066,22 @@ def apply_popf_batch_to_file(
 
         modified_data = img.data
 
-    with open(out_path, "wb") as f:
-        f.write(modified_data)
-
-    if verbose:
-        print(f"[+] Written patched binary to: {out_path}")
-
     strict = any(s.strict_checksum for s, _ in specs_and_options)
-    if not fix_pe_checksum(out_path):
-        if strict:
-            print("[-] Error: Failed to recalculate PE Checksum.")
-            return False
-        print("[-] Warning: Failed to recalculate PE Checksum.")
-    elif verbose:
-        print("[+] Recalculated and updated PE Checksum successfully.")
 
+    def checksum(path):
+        if fix_pe_checksum(path):
+            return True
+        if not strict:
+            print(
+                "[-] Warning: Failed to recalculate PE Checksum (non-strict specification)."
+            )
+            return True
+        return False
+
+    if not write_staged_output(modified_data, out_path, checksum):
+        return False
+    if verbose:
+        print(f"[+] Published patched binary to: {out_path}")
     return True
 
 

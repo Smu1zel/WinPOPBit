@@ -478,6 +478,21 @@ ud24_entry:
      * ===================================================================== */
 .L_try_lahf_sahf:
     mov rsi, [rsp + 0x80]
+    /* Ignore only 66/67, bounded to 15 total bytes. Preserve saved RIP on
+     * rejected encodings and publish the complete next RIP only on success. */
+    mov ecx, 15
+.L_lahf_prefix:
+    dec ecx
+    cmp byte ptr [rsi], 0x66
+    je .L_lahf_override
+    cmp byte ptr [rsi], 0x67
+    jne .L_lahf_opcode
+.L_lahf_override:
+    inc rsi
+    test ecx, ecx
+    jnz .L_lahf_prefix
+    jmp .L_fallback
+.L_lahf_opcode:
     movzx eax, byte ptr [rsi]
     cmp al, 0x9F
     jne .L_try_sahf
@@ -485,7 +500,8 @@ ud24_entry:
     and edx, 0xD5
     or edx, 0x02
     mov byte ptr [rsp + 1], dl    /* AH = low flags */
-    inc qword ptr [rsp + 0x80]
+    inc rsi
+    mov [rsp + 0x80], rsi
     jmp .L_done
 .L_try_sahf:
     cmp al, 0x9E
@@ -494,13 +510,16 @@ ud24_entry:
     and edx, 0xD5
     and dword ptr [rsp + 0x90], ~0xD5
     or dword ptr [rsp + 0x90], edx
-    inc qword ptr [rsp + 0x80]
+    inc rsi
+    mov [rsp + 0x80], rsi
 
     /* =====================================================================
      * Success exit
      * ===================================================================== */
 .L_done:
     cli
+    /* A completed emulated instruction consumes the fault's automatic RF. */
+    and dword ptr [rsp + 0x90], ~0x10000
     test byte ptr [rsp + 0x88], 3
     jz .L_no_swapgs_done
     swapgs
@@ -521,6 +540,14 @@ ud24_entry:
     pop r13
     pop r14
     pop r15
+    /* Arm TF only for IRET itself, after the GPR/GS restoration. The CPU
+     * supplies the real #DB frame/IST/DR6.BS at the original next RIP. */
+    test dword ptr [rsp + 0x10], 0x100
+    jz .L_iret_done
+    pushfq
+    or qword ptr [rsp], 0x100
+    popfq
+.L_iret_done:
     iretq
 
     /* =====================================================================

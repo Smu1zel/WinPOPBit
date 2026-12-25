@@ -29,7 +29,7 @@ jobs:
           as --version | Select-Object -First 1
           objcopy --version | Select-Object -First 1
           python -m pip install --upgrade pip
-          python -m pip install pefile capstone
+          python -m pip install pefile capstone unicorn
 
       - name: Build MIT Win7 PathCch shim and audit Python 3.11 imports
         run: python -c "import sys; from pathlib import Path; import package; root = Path('.').resolve(); dll = package.build_win7_shim(root, root / 'win7_shim'); package.audit_win7_imports(sys.executable, dll)"

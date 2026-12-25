@@ -18,6 +18,9 @@ from typing import Any
 
 import pefile
 
+from .atomic_output import write_staged_output
+from .pe_input import validate_pe_input
+
 _X64_RIP_LEA_RE = re.compile(rb"[\x48\x4C]\x8D[\x05\x0D\x15\x1D\x25\x2D\x35\x3D]")
 
 MACHINE_I386 = 0x014C
@@ -73,10 +76,9 @@ def fix_pe_checksum(file_path: str) -> bool:
         )
 
     try:
-        pe = pefile.PE(file_path)
-        pe.OPTIONAL_HEADER.CheckSum = pe.generate_checksum()
-        pe.write(file_path)
-        pe.close()
+        with pefile.PE(file_path) as pe:
+            pe.OPTIONAL_HEADER.CheckSum = pe.generate_checksum()
+            pe.write(file_path)
         return True
     except Exception as e:
         print(f"[-] Failed to update PE CheckSum: {e}")
@@ -93,6 +95,8 @@ class PEImage:
     def __init__(
         self, data: bytearray, *, fast_load: bool = True, path: str | None = None
     ):
+        if not validate_pe_input(data, "<memory>"):
+            raise ValueError("Invalid PE input structure")
         self.data = data
         self.path = path
         self.pe = pefile.PE(data=bytes(data), fast_load=fast_load)
@@ -129,11 +133,11 @@ class PEImage:
 
     @property
     def is_x86(self) -> bool:
-        return self.machine == MACHINE_I386
+        return self.machine == MACHINE_I386 and self.pe.OPTIONAL_HEADER.Magic == 0x10B
 
     @property
     def is_x64(self) -> bool:
-        return self.machine == MACHINE_AMD64
+        return self.machine == MACHINE_AMD64 and self.pe.OPTIONAL_HEADER.Magic == 0x20B
 
     @property
     def image_base(self) -> int:
@@ -156,7 +160,10 @@ class PEImage:
         self.pe = pefile.PE(data=bytes(self.data), fast_load=True)
         self._exports = None
         self._imports_parsed = False
-        self._pdata = None
+        self._exports_parsed = False
+        self._pdata_ranges = None
+        self._pdata_starts = None
+        self._x64_lea_index = None
 
     def set_entrypoint_rva(self, new_rva: int) -> int:
         """Updates `OptionalHeader.AddressOfEntryPoint` and returns the previous RVA."""
@@ -269,15 +276,33 @@ class PEImage:
         if self._pdata_ranges is None:
             raw = bytes(self.data)
             ranges: list[tuple[int, int]] = []
-            for sec in self.pe.sections:
-                if sec.Name.rstrip(b"\x00") == b".pdata":
-                    off = sec.PointerToRawData
-                    sz = min(sec.SizeOfRawData, sec.Misc_VirtualSize)
-                    for i in range(0, sz - 11, 12):
-                        b, e, _ = struct.unpack_from("<III", raw, off + i)
-                        if b and e > b:
-                            ranges.append((b, e))
-                    break
+            location = None
+            directories = self.pe.OPTIONAL_HEADER.DATA_DIRECTORY
+            if len(directories) > 3 and directories[3].VirtualAddress:
+                directory = directories[3]
+                for sec in self.pe.sections:
+                    delta = directory.VirtualAddress - sec.VirtualAddress
+                    if 0 <= delta and delta + directory.Size <= sec.SizeOfRawData:
+                        location = (sec.PointerToRawData + delta, directory.Size)
+                        break
+                if location is None:
+                    raise ValueError("Exception directory is not file-backed")
+            else:
+                for sec in self.pe.sections:
+                    if sec.Name.rstrip(b"\x00") == b".pdata":
+                        location = (
+                            sec.PointerToRawData,
+                            min(sec.SizeOfRawData, sec.Misc_VirtualSize),
+                        )
+                        break
+            if location is not None:
+                off, sz = location
+                if off + sz > len(raw) or sz % 12:
+                    raise ValueError("Invalid exception-directory bounds")
+                for i in range(0, sz, 12):
+                    b, e, _ = struct.unpack_from("<III", raw, off + i)
+                    if b and e > b:
+                        ranges.append((b, e))
             ranges.sort()
             self._pdata_ranges = ranges
             self._pdata_starts = [r[0] for r in ranges]
@@ -571,14 +596,21 @@ class PEImage:
         return self.append_exec_section(needed, section_name=section_name)
 
     def append_exec_section(
-        self, needed: int, *, section_name: bytes = b".wpop"
+        self,
+        needed: int,
+        *,
+        section_name: bytes = b".wpop",
+        characteristics: int | None = None,
     ) -> tuple[Any, int, int, str] | None:
         """
         Appends a fresh, non-pageable executable PE section holding at least
         `needed` bytes and returns `(None, raw_offset, rva, section_name)`.
 
-        Used when no existing executable section has a large enough tail cave.
+        Explicit characteristics also allow owned RW lock/R metadata storage.
+        The same 2 MiB kernel-layout rules apply to those permission changes.
         """
+        if not self.ensure_section_header_room():
+            return None
         last_sec = self.pe.sections[-1]
         new_sec_hdr_off = last_sec.get_file_offset() + 40
         if new_sec_hdr_off + 40 > self.pe.OPTIONAL_HEADER.SizeOfHeaders:
@@ -609,10 +641,14 @@ class PEImage:
         new_raw_size = align_up(max(needed, 0x200), file_align)
         new_vsize = align_up(needed, 16)
         characteristics = (
-            IMAGE_SCN_CNT_CODE
-            | IMAGE_SCN_MEM_EXECUTE
-            | IMAGE_SCN_MEM_READ
-            | IMAGE_SCN_MEM_NOT_PAGED
+            characteristics
+            if characteristics is not None
+            else (
+                IMAGE_SCN_CNT_CODE
+                | IMAGE_SCN_MEM_EXECUTE
+                | IMAGE_SCN_MEM_READ
+                | IMAGE_SCN_MEM_NOT_PAGED
+            )
         )
 
         # Windows 11 24H2+ MiVerifyKernelSectionLayout enforces that any RWX
@@ -620,8 +656,7 @@ class PEImage:
         # section (such as .reloc) begins on a 2 MB (0x200000) boundary while
         # remaining virtually contiguous with the previous section.
         has_2mb_layout = self.is_x64 and any(
-            s.VirtualAddress == 0x200000
-            or s.Name.rstrip(b"\x00").startswith(b"Pad")
+            s.VirtualAddress == 0x200000 or s.Name.rstrip(b"\x00").startswith(b"Pad")
             for s in self.pe.sections
         )
         new_va = align_up(
@@ -672,6 +707,11 @@ class PEImage:
 
         return (None, new_raw_ptr, new_va, section_name.decode("latin1"))
 
+    def ensure_section_header_room(self, additional: int = 1) -> bool:
+        from .pe_headers import ensure_section_header_room
+
+        return ensure_section_header_room(self, additional)
+
     def write_cave(self, sec, cave_off: int, cave_bytes: bytes) -> None:
         """Writes `cave_bytes` into a previously allocated cave and bumps VirtualSize."""
         self.data[cave_off : cave_off + len(cave_bytes)] = cave_bytes
@@ -701,52 +741,42 @@ def run_pe_patcher(
     Standard file-level PE patcher runner: reads `input_path`, invokes `patch_fn`,
     writes `output_path`, and recalculates the PE CheckSum.
     """
-    if not os.path.exists(input_path):
-        print(f"[-] Error: Input {label} not found: {input_path}")
+    output_path = output_path or input_path
+    try:
+        with PEImage.from_file(input_path) as image:
+            if not (image.is_x86 or image.is_x64):
+                print(f"[-] Unsupported PE architecture for {label}.")
+                return False
+            data = image.data
+    except (OSError, ValueError) as error:
+        print(f"[-] Failed to read PE input '{input_path}': {error}")
         return False
-
-    if not output_path:
-        output_path = input_path
-
-    print(f"[*] Reading {label}: {input_path}")
-    with open(input_path, "rb") as f:
-        data = bytearray(f.read())
 
     try:
         modified_data, report = patch_fn(data, **kwargs)
-    except Exception as e:
-        print(f"[-] Error patching {label}: {e}")
+    except Exception as error:
+        print(f"[-] Error patching {label}: {error}")
         return False
 
-    should_write = True
     if require_match and isinstance(report, dict):
         patched = report.get("patched_count", 0)
         already = report.get("already_patched_count", 0)
-        if patched == 0 and already == 0:
+        if not patched and not already:
             if allow_skip:
-                print(f"[*] Skipping {label} (not applicable to this Windows version).")
                 return True
             print(f"[-] Error: No target sites patched in {label} ({input_path}).")
             return False
-        if skip_write_if_already_patched and patched == 0:
-            print(
-                f"[*] {label} is already patched ({already} site(s)); no changes needed."
-            )
-            if os.path.abspath(input_path) != os.path.abspath(output_path):
-                with open(output_path, "wb") as f:
-                    f.write(modified_data)
+        if skip_write_if_already_patched and not patched:
+            if os.path.abspath(input_path) == os.path.abspath(output_path):
+                return True
+            return write_staged_output(modified_data, output_path, lambda _: True)
+
+    def checksum(path):
+        if fix_pe_checksum(path):
             return True
+        if strict_checksum:
+            return False
+        print("[-] Warning: Failed to recalculate PE checksum (non-strict mode).")
+        return True
 
-    if should_write:
-        with open(output_path, "wb") as f:
-            f.write(modified_data)
-        print(f"[+] Written patched binary to: {output_path}")
-        if not fix_pe_checksum(output_path):
-            if strict_checksum:
-                print("[-] Error: Failed to recalculate PE Checksum.")
-                return False
-            print("[-] Warning: Failed to recalculate PE checksum.")
-        else:
-            print("[+] Recalculated and updated PE Checksum successfully.")
-
-    return True
+    return write_staged_output(modified_data, output_path, checksum)
