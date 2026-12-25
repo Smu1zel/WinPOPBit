@@ -1,0 +1,2192 @@
+popf_version = 1
+id = "ntoskrnl.unknown_cpu_vendors"
+legacy_name = "kernel_unknown_cpu_vendors"
+title = "Experimental x64 unknown CPU vendor fallback"
+summary = "Admit arbitrary CPUID vendor text through VIA dispatch, preserving known AMD/Intel/Hygon classifications and feature checks."
+group = "Experimental CPU compatibility"
+arch = "x64"
+targets = ["Windows/System32/ntoskrnl.exe"]
+require_any_match = true
+strict_checksum = true
+requires_engine = ["call_caves_v1", "bounded_exec_caves_v1"]
+
+# EXPERIMENTAL: -O patch_unknown_cpu_vendors=true, on a clean offline original.
+# Alternative to known_cpu_vendors, not a layer to combine on the same image.
+# VIA=3 is a dispatch policy, not universal hardware compatibility.
+# CPUID text and mandatory feature tests remain intact. No security-policy changes.
+
+
+[patch.u_2676bd81b52e_H]
+title = "H: win81 6.3.9600.17415"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.3.9600.17415; SHA256 2676bd81b52e8e35d149d8753eb0c438f04c3bbbc11348f9f34758dbee26c843"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 90 29 1E 4A D9 C0 49 40 AF EA EA DA 57 68 EA B3 01 00 00 00"
+match = "unique"
+find = "48 8D 15 49 04 00 00 48 8D 4C 24 24 44 8B C3 @hook[ E8 @original[ EC D7 DB FF ] ] 85 C0 0F 84"
+verify_patched = "48 8D 15 49 04 00 00 48 8D 4C 24 24 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 0F 84"
+[patch.u_2676bd81b52e_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_2676bd81b52e_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU2676bd81b52eH"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1308336 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_2676bd81b52e_G]
+title = "G: win81 6.3.9600.17415 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 6.3.9600.17415; SHA256 2676bd81b52e8e35d149d8753eb0c438f04c3bbbc11348f9f34758dbee26c843"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 90 29 1E 4A D9 C0 49 40 AF EA EA DA 57 68 EA B3 01 00 00 00"
+match = "unique"
+find = "48 8D 15 67 B6 FF FF 48 8D 4C 24 24 4C 8B C3 @hook[ E8 @original[ EA 89 DB FF ] ] F7 D8 1B C0"
+verify_patched = "48 8D 15 67 B6 FF FF 48 8D 4C 24 24 4C 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] F7 D8 1B C0"
+[patch.u_2676bd81b52e_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_2676bd81b52e_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU2676bd81b52eG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1308336 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_5788ef18e2cd_G]
+title = "G: win10 10.0.19041.3803 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.19041.3803; SHA256 5788ef18e2cdbc8bdddf1ddfaf2975652df18c469e11db0d51c98970e6c4636e"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 C4 4F 42 D9 1E 86 C1 47 0F AD 1B 35 DE C6 DC C8 01 00 00 00"
+match = "unique"
+find = "48 8D 15 B2 F6 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ 98 C5 A2 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 B2 F6 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_5788ef18e2cd_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_5788ef18e2cd_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU5788ef18e2cdG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4002224 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_179155e59720_G]
+title = "G: host 10.0.26100.10248 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.26100.10248; SHA256 179155e59720732fe7f6fe7ca7e2d2d96c5c0eee57dc545218b6de2401e65f25"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 70 28 A7 21 3D B4 BD E2 73 1D CB DA A3 A5 64 3F 01 00 00 00"
+match = "unique"
+find = "48 8D 15 25 26 00 00 48 8D 4D E4 @hook[ E8 @original[ 0C DB B4 FF ] ] 85 C0 74 35"
+verify_patched = "48 8D 15 25 26 00 00 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 35"
+[patch.u_179155e59720_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_179155e59720_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU179155e59720G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 7138784 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_179155e59720_R]
+title = "R: host 10.0.26100.10248 RtlGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.26100.10248; SHA256 179155e59720732fe7f6fe7ca7e2d2d96c5c0eee57dc545218b6de2401e65f25"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 70 28 A7 21 3D B4 BD E2 73 1D CB DA A3 A5 64 3F 01 00 00 00"
+match = "unique"
+find = "48 8D 15 8A DA 00 00 48 8D 4C 24 24 @hook[ E8 @original[ 70 8F B5 FF ] ] 85 C0 74 36"
+verify_patched = "48 8D 15 8A DA 00 00 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 36"
+[patch.u_179155e59720_R.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_179155e59720_R.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU179155e59720R"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 7138784 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_a018b484837d_H]
+title = "H: win7rtm 6.1.7600.16385"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.1.7600.16385; SHA256 a018b484837d46bf6900044ba9f33f854b38a833d6ee4d68786576923f367e2e"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B5 A8 E2 F8 B7 C9 F4 4B A6 E4 A4 8F 18 00 99 94 02 00 00 00"
+match = "unique"
+find = "48 8D 15 37 E0 FF FF 48 89 83 B8 4B 00 00 8B 41 08 41 8D 7D 0C 48 8D 4C 24 34 4C 8B C7 44 88 AB C4 4B 00 00 89 83 C0 4B 00 00 @hook[ E8 @original[ 9F 96 DB FF ] ] 45 8D 7D 01"
+verify_patched = "48 8D 15 37 E0 FF FF 48 89 83 B8 4B 00 00 8B 41 08 41 8D 7D 0C 48 8D 4C 24 34 4C 8B C7 44 88 AB C4 4B 00 00 89 83 C0 4B 00 00 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 45 8D 7D 01"
+[patch.u_a018b484837d_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_a018b484837d_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUa018b484837dH"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 428912 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_a018b484837d_G]
+title = "G: win7rtm 6.1.7600.16385 KiSetFeatureBits"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 6.1.7600.16385; SHA256 a018b484837d46bf6900044ba9f33f854b38a833d6ee4d68786576923f367e2e"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B5 A8 E2 F8 B7 C9 F4 4B A6 E4 A4 8F 18 00 99 94 02 00 00 00"
+match = "unique"
+find = "48 8D 15 F4 DF FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 @original[ 57 96 DB FF ] ] 41 3B C5 0F"
+verify_patched = "48 8D 15 F4 DF FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 41 3B C5 0F"
+[patch.u_a018b484837d_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_a018b484837d_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUa018b484837dG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 428912 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_eac3a1bedadc_H]
+title = "H: xpx64-sp2-mp 5.2.3790.3959"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 83 50 18 03 32 23 D9 49 BB 74 7E A7 77 B8 0C 98 02 00 00 00"
+match = "unique"
+find = "48 8D 15 93 2A 03 00 48 8D 4C 24 54 @hook[ E8 @original[ 09 DE BE FF ] ] 85 C0 75 09"
+verify_patched = "48 8D 15 93 2A 03 00 48 8D 4C 24 54 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 09"
+[patch.u_eac3a1bedadc_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_eac3a1bedadc_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUeac3a1bedadcH"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 156496 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_eac3a1bedadc_E]
+title = "E: xpx64-sp2-mp 5.2.3790.3959"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 83 50 18 03 32 23 D9 49 BB 74 7E A7 77 B8 0C 98 02 00 00 00"
+match = "unique"
+find = "48 8D 15 62 2A 03 00 48 8D 4C 24 54 @hook[ E8 E8 DD BE FF ] 85 C0 0F @guard[ 85 ] 89 0A 00 00 @vendor[ C6 83 3D 06 00 00 02 ]"
+verify_patched = "48 8D 15 62 2A 03 00 48 8D 4C 24 54 @hook[ E8 ?? ?? ?? ?? ] 85 C0 0F @guard[ 84 ] 89 0A 00 00 @vendor[ 88 83 3D 06 00 00 90 ]"
+write.guard = "84"
+write.vendor = "88 83 3D 06 00 00 90"
+[patch.u_eac3a1bedadc_E.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_eac3a1bedadc_E.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUeac3a1bedadcE"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+# @popf-asm: patches/asm/cpu_vendor_unknown_early_x64.s arch=64 key=payload fixups=true
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 26 81 39 47 65 6E 75 75 18 81 79
+  04 69 6E 65 49 75 0F 81 79 08 6E 74 65 6C 75 06
+  B8 02 00 00 00 C3 B8 03 00 00 00 C3 31 C0 C3
+"""
+fixups = []
+# END GENERATED
+
+
+
+[patch.u_eac3a1bedadc_C]
+title = "C: xpx64-sp2-mp 5.2.3790.3959"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 83 50 18 03 32 23 D9 49 BB 74 7E A7 77 B8 0C 98 02 00 00 00"
+match = "unique"
+find = "FF C9 74 16 FF C9 74 0B @hook[ B9 5D 00 00 00 ] @route[ E8 @bugcheck_rel[ 1F 60 BF FF ] ] CC"
+verify_patched = "FF C9 74 16 FF C9 74 0B @hook[ E8 ?? ?? ?? ?? ] @route[ E9 @bugcheck_rel[ 08 00 00 00 ] ] CC"
+write.route = "E9 08 00 00 00"
+[patch.u_eac3a1bedadc_C.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_eac3a1bedadc_C.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUeac3a1bedadcC"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@bugcheck_rel)", rva = 190720 }]
+# @popf-asm: patches/asm/cpu_vendor_cache_early_x64.s arch=64 key=payload fixups=true defsym=VIA_REMAINDER=1 map=bugcheck:$FOLLOW_REL32(@bugcheck_rel)
+# BEGIN GENERATED
+payload = """
+  83 F9 01 74 0A B9 5D 00 00 00 E9 00 00 00 00 C3
+"""
+fixups = [
+  { offset = 0xB, kind = "rel32", target = "$FOLLOW_REL32(@bugcheck_rel)" },
+]
+# END GENERATED
+
+
+
+[patch.u_0415fa7f9319_H]
+title = "H: xpx64-sp2-up 5.2.3790.3959"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B1 C1 62 73 0F 5A 55 49 9D E8 D0 BF C1 56 4A 77 02 00 00 00"
+match = "unique"
+find = "48 8D 15 C4 B6 02 00 48 8D 4C 24 4C @hook[ E8 @original[ 0A CF C2 FF ] ] 85 C0 0F 84"
+verify_patched = "48 8D 15 C4 B6 02 00 48 8D 4C 24 4C @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 0F 84"
+[patch.u_0415fa7f9319_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_0415fa7f9319_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU0415fa7f9319H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 234608 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_0415fa7f9319_E]
+title = "E: xpx64-sp2-up 5.2.3790.3959"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B1 C1 62 73 0F 5A 55 49 9D E8 D0 BF C1 56 4A 77 02 00 00 00"
+match = "unique"
+find = "48 8D 15 95 B6 02 00 48 8D 4C 24 4C @hook[ E8 EB CE C2 FF ] 85 C0 0F @guard[ 85 ] DD AE 03 00 @vendor[ C6 83 3D 06 00 00 02 ]"
+verify_patched = "48 8D 15 95 B6 02 00 48 8D 4C 24 4C @hook[ E8 ?? ?? ?? ?? ] 85 C0 0F @guard[ 84 ] DD AE 03 00 @vendor[ 88 83 3D 06 00 00 90 ]"
+write.guard = "84"
+write.vendor = "88 83 3D 06 00 00 90"
+[patch.u_0415fa7f9319_E.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_0415fa7f9319_E.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU0415fa7f9319E"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+# @popf-asm: patches/asm/cpu_vendor_unknown_early_x64.s arch=64 key=payload fixups=true
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 26 81 39 47 65 6E 75 75 18 81 79
+  04 69 6E 65 49 75 0F 81 79 08 6E 74 65 6C 75 06
+  B8 02 00 00 00 C3 B8 03 00 00 00 C3 31 C0 C3
+"""
+fixups = []
+# END GENERATED
+
+
+
+[patch.u_0415fa7f9319_C]
+title = "C: xpx64-sp2-up 5.2.3790.3959"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B1 C1 62 73 0F 5A 55 49 9D E8 D0 BF C1 56 4A 77 02 00 00 00"
+match = "unique"
+find = "45 33 E4 E9 DC 53 FC FF @hook[ B9 5D 00 00 00 ] @route[ E8 @bugcheck_rel[ E5 A2 BF FF ] ] CC"
+verify_patched = "45 33 E4 E9 DC 53 FC FF @hook[ E8 ?? ?? ?? ?? ] @route[ E9 @bugcheck_rel[ 01 00 00 00 ] ] CC"
+write.route = "E9 01 00 00 00"
+[patch.u_0415fa7f9319_C.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_0415fa7f9319_C.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU0415fa7f9319C"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@bugcheck_rel)", rva = 267840 }]
+# @popf-asm: patches/asm/cpu_vendor_cache_early_x64.s arch=64 key=payload fixups=true defsym=VIA_REMAINDER=1 map=bugcheck:$FOLLOW_REL32(@bugcheck_rel)
+# BEGIN GENERATED
+payload = """
+  83 F9 01 74 0A B9 5D 00 00 00 E9 00 00 00 00 C3
+"""
+fixups = [
+  { offset = 0xB, kind = "rel32", target = "$FOLLOW_REL32(@bugcheck_rel)" },
+]
+# END GENERATED
+
+
+
+[patch.u_57a0ff848e21_H]
+title = "H: w10-1507 10.0.10240.16384"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 10.0.10240.16384; SHA256 57a0ff848e21e3c79525cfed69141455680f5fe06b46c086775b50da0ca582a5"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 2F E2 8E C6 F6 DC 78 47 95 C5 4A 86 2B E1 65 67 01 00 00 00"
+match = "unique"
+find = "48 8D 15 B0 24 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 62 00 00 8B 44 24 2C 41 89 80 60 62 00 00 41 C6 80 64 62 00 00 00 44 8B C3 @hook[ E8 @original[ 69 11 D5 FF ] ] 85 C0 74 32"
+verify_patched = "48 8D 15 B0 24 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 62 00 00 8B 44 24 2C 41 89 80 60 62 00 00 41 C6 80 64 62 00 00 00 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 32"
+[patch.u_57a0ff848e21_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_57a0ff848e21_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU57a0ff848e21H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1294560 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_57a0ff848e21_G]
+title = "G: w10-1507 10.0.10240.16384 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.10240.16384; SHA256 57a0ff848e21e3c79525cfed69141455680f5fe06b46c086775b50da0ca582a5"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 2F E2 8E C6 F6 DC 78 47 95 C5 4A 86 2B E1 65 67 01 00 00 00"
+match = "unique"
+find = "48 8D 15 06 EE FF FF 48 8D 4C 24 24 @hook[ E8 @original[ CC DA D4 FF ] ] F7 D8 1B C0"
+verify_patched = "48 8D 15 06 EE FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] F7 D8 1B C0"
+[patch.u_57a0ff848e21_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_57a0ff848e21_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU57a0ff848e21G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1294560 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_bbbb647ad2f7_H]
+title = "H: w10-1511 10.0.10586.0"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 10.0.10586.0; SHA256 bbbb647ad2f73cb0e968597e527e6334a8ee4c53e9845ca941bbbccc7d113699"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 23 DC E6 0D 19 8E B7 4B 86 08 D5 4B 1E 6F A3 79 01 00 00 00"
+match = "unique"
+find = "48 8D 15 E8 1E 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 62 00 00 8B 44 24 2C 41 89 80 60 62 00 00 41 C6 80 64 62 00 00 00 44 8B C3 @hook[ E8 @original[ 81 CA D8 FF ] ] 85 C0 74 32"
+verify_patched = "48 8D 15 E8 1E 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 62 00 00 8B 44 24 2C 41 89 80 60 62 00 00 41 C6 80 64 62 00 00 00 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 32"
+[patch.u_bbbb647ad2f7_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_bbbb647ad2f7_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUbbbb647ad2f7H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1251824 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_bbbb647ad2f7_G]
+title = "G: w10-1511 10.0.10586.0 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.10586.0; SHA256 bbbb647ad2f73cb0e968597e527e6334a8ee4c53e9845ca941bbbccc7d113699"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 23 DC E6 0D 19 8E B7 4B 86 08 D5 4B 1E 6F A3 79 01 00 00 00"
+match = "unique"
+find = "48 8D 15 BC C4 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ 62 70 D8 FF ] ] F7 D8 1B C0"
+verify_patched = "48 8D 15 BC C4 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] F7 D8 1B C0"
+[patch.u_bbbb647ad2f7_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_bbbb647ad2f7_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUbbbb647ad2f7G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1251824 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_dc7c834054d8_H]
+title = "H: w10-1607 10.0.14393.0"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 10.0.14393.0; SHA256 dc7c834054d80629c1f643599914c3824b05d933b50087cd82d26b5f844158c5"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 42 DD 08 DD 2B 69 F1 43 99 A0 79 D6 0E 79 D2 17 01 00 00 00"
+match = "unique"
+find = "48 8D 15 24 20 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 62 00 00 8B 44 24 2C 41 89 80 60 62 00 00 41 C6 80 64 62 00 00 00 44 8B C3 @hook[ E8 @original[ ED 8C D6 FF ] ] 85 C0 74 32"
+verify_patched = "48 8D 15 24 20 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 62 00 00 8B 44 24 2C 41 89 80 60 62 00 00 41 C6 80 64 62 00 00 00 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 32"
+[patch.u_dc7c834054d8_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_dc7c834054d8_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUdc7c834054d8H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1284448 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_dc7c834054d8_G]
+title = "G: w10-1607 10.0.14393.0 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.14393.0; SHA256 dc7c834054d80629c1f643599914c3824b05d933b50087cd82d26b5f844158c5"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 42 DD 08 DD 2B 69 F1 43 99 A0 79 D6 0E 79 D2 17 01 00 00 00"
+match = "unique"
+find = "48 8D 15 84 C2 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ 5A 2F D6 FF ] ] F7 D8 1B C0"
+verify_patched = "48 8D 15 84 C2 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] F7 D8 1B C0"
+[patch.u_dc7c834054d8_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_dc7c834054d8_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUdc7c834054d8G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1284448 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_8373267ef4dc_H]
+title = "H: w10-1703 10.0.15063.0"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 10.0.15063.0; SHA256 8373267ef4dceb7999ccfa9c3c47e75c2623f5aa16a5e46baf2a394faaf5d77f"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 2A F7 88 D7 96 BE FC 4E AC AA D0 27 6D AA E6 CB 01 00 00 00"
+match = "unique"
+find = "48 8D 15 40 D9 E7 FF F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 63 00 00 8B 44 24 2C 41 89 80 60 63 00 00 41 C6 80 64 63 00 00 00 44 8B C3 @hook[ E8 @original[ E1 A2 D4 FF ] ] 85 C0 74 32"
+verify_patched = "48 8D 15 40 D9 E7 FF F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 58 63 00 00 8B 44 24 2C 41 89 80 60 63 00 00 41 C6 80 64 63 00 00 00 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 32"
+[patch.u_8373267ef4dc_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_8373267ef4dc_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU8373267ef4dcH"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1401456 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_8373267ef4dc_G]
+title = "G: w10-1703 10.0.15063.0 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.15063.0; SHA256 8373267ef4dceb7999ccfa9c3c47e75c2623f5aa16a5e46baf2a394faaf5d77f"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 2A F7 88 D7 96 BE FC 4E AC AA D0 27 6D AA E6 CB 01 00 00 00"
+match = "unique"
+find = "48 8D 15 72 FC E9 FF 48 8D 4C 24 24 @hook[ E8 @original[ 20 7C D4 FF ] ] F7 D8 1B C0"
+verify_patched = "48 8D 15 72 FC E9 FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] F7 D8 1B C0"
+[patch.u_8373267ef4dc_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_8373267ef4dc_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU8373267ef4dcG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1401456 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_fdf3472d58dd_H]
+title = "H: w10-1709 10.0.16299.15"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 10.0.16299.15; SHA256 fdf3472d58ddb404e91ced547ca96f872a8cd719db6ab5e00ef7715dff113cf6"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 40 42 DB 83 FD 4E B6 4A AF B6 FA 86 4B 70 0C B3 01 00 00 00"
+match = "unique"
+find = "48 8D 15 08 13 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 90 62 00 00 8B 44 24 2C 41 89 80 98 62 00 00 41 C6 80 9C 62 00 00 00 44 8B C3 @hook[ E8 @original[ E1 4D D2 FF ] ] 85 C0 74 32"
+verify_patched = "48 8D 15 08 13 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 90 62 00 00 8B 44 24 2C 41 89 80 98 62 00 00 41 C6 80 9C 62 00 00 00 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 32"
+[patch.u_fdf3472d58dd_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_fdf3472d58dd_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUfdf3472d58ddH"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1321504 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_fdf3472d58dd_G]
+title = "G: w10-1709 10.0.16299.15 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.16299.15; SHA256 fdf3472d58ddb404e91ced547ca96f872a8cd719db6ab5e00ef7715dff113cf6"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 40 42 DB 83 FD 4E B6 4A AF B6 FA 86 4B 70 0C B3 01 00 00 00"
+match = "unique"
+find = "48 8D 15 D2 EF FF FF 48 8D 4C 24 24 @hook[ E8 @original[ B8 2A D2 FF ] ] F7 D8 1B C0"
+verify_patched = "48 8D 15 D2 EF FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] F7 D8 1B C0"
+[patch.u_fdf3472d58dd_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_fdf3472d58dd_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUfdf3472d58ddG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1321504 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_804e60c6dfa0_H]
+title = "H: w10-1803 10.0.17134.1"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 10.0.17134.1; SHA256 804e60c6dfa0591037b73cfacf7e2cd8eedfffa047ceffc050181289195fd352"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 E5 81 92 03 0D F8 11 47 85 81 94 C1 21 C9 D8 9D 01 00 00 00"
+match = "unique"
+find = "48 8D 15 2C 26 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 90 62 00 00 8B 44 24 2C 41 89 80 98 62 00 00 41 C6 80 9C 62 00 00 00 44 8B C3 @hook[ E8 @original[ F5 B2 CE FF ] ] 85 C0 74 32"
+verify_patched = "48 8D 15 2C 26 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 90 62 00 00 8B 44 24 2C 41 89 80 98 62 00 00 41 C6 80 9C 62 00 00 00 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 32"
+[patch.u_804e60c6dfa0_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_804e60c6dfa0_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU804e60c6dfa0H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1530624 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_804e60c6dfa0_G]
+title = "G: w10-1803 10.0.17134.1 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.17134.1; SHA256 804e60c6dfa0591037b73cfacf7e2cd8eedfffa047ceffc050181289195fd352"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 E5 81 92 03 0D F8 11 47 85 81 94 C1 21 C9 D8 9D 01 00 00 00"
+match = "unique"
+find = "48 8D 15 F4 BE FF FF 48 8D 4C 24 24 @hook[ E8 @original[ CA 4B CE FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 F4 BE FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_804e60c6dfa0_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_804e60c6dfa0_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU804e60c6dfa0G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1530624 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_1bb29ea42923_G]
+title = "G: w10-1809 10.0.17763.1 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.17763.1; SHA256 1bb29ea42923e145d74a74c802a46f5debcfcba218166e75503cf0f041760acb"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 29 48 37 46 E3 64 C9 14 DD 66 7A CD 60 3B 04 3F 01 00 00 00"
+match = "unique"
+find = "48 8D 15 1C BA FF FF 48 8D 4C 24 24 @hook[ E8 @original[ A2 5B C9 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 1C BA FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_1bb29ea42923_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_1bb29ea42923_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU1bb29ea42923G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1632416 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_3033be1f35f4_G]
+title = "G: w10-1903 10.0.18362.30 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.18362.30; SHA256 3033be1f35f4bb17ea3049fc4132d30a3fbaa1bfd26b5444313641f1530b2326"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B1 38 A0 35 E2 F6 CA E8 F6 42 11 1E 6E C6 6F 57 01 00 00 00"
+match = "unique"
+find = "48 8D 15 20 EB FF FF 48 8D 4D E4 @hook[ E8 @original[ 87 90 BF FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 20 EB FF FF 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_3033be1f35f4_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_3033be1f35f4_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU3033be1f35f4G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1678960 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_bf8b1023243d_G]
+title = "G: w10-1909 10.0.18362.418 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.18362.418; SHA256 bf8b1023243dd8764d2b71a9156b782b4b84c61509c8d7edceb062ff798715b5"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 3A 3F 09 E0 15 EF 81 D5 68 B7 53 C9 48 8A 40 43 01 00 00 00"
+match = "unique"
+find = "48 8D 15 2C C1 FF FF 48 8D 4D E4 @hook[ E8 @original[ 53 49 BF FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 2C C1 FF FF 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_bf8b1023243d_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_bf8b1023243d_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUbf8b1023243dG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1691920 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_c95935ab9079_G]
+title = "G: w10-2004 10.0.19041.264 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.19041.264; SHA256 c95935ab90796a0707027d87ab3beb018a366df653d340f29283cb7066d9124e"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 37 5C BC 81 52 7C 81 50 64 5F 99 58 F2 09 C5 27 01 00 00 00"
+match = "unique"
+find = "48 8D 15 CA F8 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ 30 D4 A0 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 CA F8 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_c95935ab9079_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_c95935ab9079_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUc95935ab9079G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 3907952 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_a577850d67d1_G]
+title = "G: w10-20H2 10.0.19041.508 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.19041.508; SHA256 a577850d67d1b4df94e64b3309169e20f3850d4bfa54c40dc9f4f09722e2f5ea"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 C5 55 1F 64 20 92 CC 1D 4F 59 FA CC 72 EA 54 DA 01 00 00 00"
+match = "unique"
+find = "48 8D 15 12 F9 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ C8 DD A2 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 12 F9 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_a577850d67d1_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_a577850d67d1_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUa577850d67d1G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 3980912 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_fd167e59573a_G]
+title = "G: w10-21H1 10.0.19041.928 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.19041.928; SHA256 fd167e59573a944b4170e9e167861484a74d79d84c39202bc7d87890a85f175b"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 1E 52 9C 76 33 48 F7 EC 2E 21 F0 2B F3 36 91 A5 01 00 00 00"
+match = "unique"
+find = "48 8D 15 20 F7 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ 66 FD A2 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 20 F7 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_fd167e59573a_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_fd167e59573a_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUfd167e59573aG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 3985664 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_11dce42a13a4_G]
+title = "G: w10-21H2 10.0.19041.1288 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.19041.1288; SHA256 11dce42a13a49f025856414748b03e62db7c955d6894a3c36cb3776aa45be857"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 01 2F 8E CA 22 B8 E6 ED 35 78 98 BF BF 86 29 97 01 00 00 00"
+match = "unique"
+find = "48 8D 15 CE F8 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ D4 F4 A2 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 CE F8 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_11dce42a13a4_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_11dce42a13a4_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU11dce42a13a4G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 3988960 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_cc9b3a6c057c_G]
+title = "G: w10-22H2 10.0.19041.2006 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.19041.2006; SHA256 cc9b3a6c057ca31d0886c8efb7965a4c47e2d80fd0185d9b9fa55c5dc1d0dc55"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 AF 7F A1 68 12 30 84 B7 60 79 AE EC DB E0 A5 83 01 00 00 00"
+match = "unique"
+find = "48 8D 15 D8 F8 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ FE F8 A2 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 D8 F8 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_cc9b3a6c057c_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_cc9b3a6c057c_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUcc9b3a6c057cG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 3994432 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_44b4ed382585_H]
+title = "H: w10-1803-late 10.0.17134.2208"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 10.0.17134.2208; SHA256 44b4ed38258580f0b5db439efb4f4dda362965c4049ec83be855a174a087cf11"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 03 1A B2 5D 4E E9 F9 48 89 09 45 68 C3 DB 61 55 01 00 00 00"
+match = "unique"
+find = "48 8D 15 14 29 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 90 62 00 00 8B 44 24 2C 41 89 80 98 62 00 00 41 C6 80 9C 62 00 00 00 44 8B C3 @hook[ E8 @original[ 1D D8 D0 FF ] ] 85 C0 74 32"
+verify_patched = "48 8D 15 14 29 00 00 F2 0F 10 44 24 24 89 4C 24 2C 48 8D 4C 24 24 89 44 24 20 F2 41 0F 11 80 90 62 00 00 8B 44 24 2C 41 89 80 98 62 00 00 41 C6 80 9C 62 00 00 00 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 32"
+[patch.u_44b4ed382585_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_44b4ed382585_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU44b4ed382585H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1604944 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_44b4ed382585_G]
+title = "G: w10-1803-late 10.0.17134.2208 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.17134.2208; SHA256 44b4ed38258580f0b5db439efb4f4dda362965c4049ec83be855a174a087cf11"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 03 1A B2 5D 4E E9 F9 48 89 09 45 68 C3 DB 61 55 01 00 00 00"
+match = "unique"
+find = "48 8D 15 EE C4 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ 04 74 D0 FF ] ] 85 C0 75 0A"
+verify_patched = "48 8D 15 EE C4 FF FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 75 0A"
+[patch.u_44b4ed382585_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_44b4ed382585_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU44b4ed382585G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 1604944 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_945b23dbe1c6_G]
+title = "G: w11-22H2 10.0.22621.382 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.22621.382; SHA256 945b23dbe1c67bb89dd9ed1428d1779d31857c92803696642de5bb921c0cc9f8"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 EB 18 68 EE 2F C8 08 1F BA 8E BB 2F D1 21 96 C0 01 00 00 00"
+match = "unique"
+find = "48 8D 15 3E F5 FF FF 48 8D 4D E4 @hook[ E8 @original[ 85 58 96 FF ] ] 85 C0 74 3C"
+verify_patched = "48 8D 15 3E F5 FF FF 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 3C"
+[patch.u_945b23dbe1c6_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_945b23dbe1c6_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU945b23dbe1c6G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4075344 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_945b23dbe1c6_R]
+title = "R: w11-22H2 10.0.22621.382 RtlGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.22621.382; SHA256 945b23dbe1c67bb89dd9ed1428d1779d31857c92803696642de5bb921c0cc9f8"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 EB 18 68 EE 2F C8 08 1F BA 8E BB 2F D1 21 96 C0 01 00 00 00"
+match = "unique"
+find = "48 8D 15 A6 8E F5 FF 48 8D 4C 24 24 @hook[ E8 @original[ 4C 16 F0 FF ] ] 85 C0 74 3E"
+verify_patched = "48 8D 15 A6 8E F5 FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 3E"
+[patch.u_945b23dbe1c6_R.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_945b23dbe1c6_R.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU945b23dbe1c6R"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4075344 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_66b99e612787_G]
+title = "G: w11-21H2 10.0.22000.194 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.22000.194; SHA256 66b99e6127876245e25e004ab66928934f0f18d3a2011f5f359686a60d1ca924"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 C3 8B 67 55 F0 84 B6 99 ED 05 E9 E3 90 46 92 4A 01 00 00 00"
+match = "unique"
+find = "48 8D 15 56 A1 FF FF 48 8D 4D E4 @hook[ E8 @original[ 3D 9C 97 FF ] ] 85 C0 74 39"
+verify_patched = "48 8D 15 56 A1 FF FF 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 39"
+[patch.u_66b99e612787_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_66b99e612787_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU66b99e612787G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4028720 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_bf8489d981ea_G]
+title = "G: w11-23H2 10.0.22621.2428 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.22621.2428; SHA256 bf8489d981ea5d73dfb29b883405d68590f2b0b74dc2e9796e35cc1849c56826"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 2E DE 32 CF 33 4A 7C 4C 06 FB 63 FC B6 FA FB 5C 01 00 00 00"
+match = "unique"
+find = "48 8D 15 AA F3 FF FF 48 8D 4D E4 @hook[ E8 @original[ 41 E2 93 FF ] ] 85 C0 74 3C"
+verify_patched = "48 8D 15 AA F3 FF FF 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 3C"
+[patch.u_bf8489d981ea_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_bf8489d981ea_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUbf8489d981eaG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4004544 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_bf8489d981ea_R]
+title = "R: w11-23H2 10.0.22621.2428 RtlGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.22621.2428; SHA256 bf8489d981ea5d73dfb29b883405d68590f2b0b74dc2e9796e35cc1849c56826"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 2E DE 32 CF 33 4A 7C 4C 06 FB 63 FC B6 FA FB 5C 01 00 00 00"
+match = "unique"
+find = "48 8D 15 54 8C F4 FF 48 8D 4C 24 24 @hook[ E8 @original[ EA 95 EE FF ] ] 85 C0 74 3E"
+verify_patched = "48 8D 15 54 8C F4 FF 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 3E"
+[patch.u_bf8489d981ea_R.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_bf8489d981ea_R.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUbf8489d981eaR"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4004544 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_1cc3b103b253_G]
+title = "G: w11-24H2 10.0.26100.1 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.26100.1; SHA256 1cc3b103b25333ee2b79363bb898832a93576befd2e3a29817bd34cf7a3a102b"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 3A AA CD B6 F1 3E 3B 3C 27 99 11 5B 04 70 34 2B 01 00 00 00"
+match = "unique"
+find = "48 8D 15 95 0C 00 00 48 8D 4D E4 @hook[ E8 @original[ 2C 6A B6 FF ] ] 85 C0 74 35"
+verify_patched = "48 8D 15 95 0C 00 00 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 35"
+[patch.u_1cc3b103b253_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_1cc3b103b253_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU1cc3b103b253G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 6750944 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_1cc3b103b253_R]
+title = "R: w11-24H2 10.0.26100.1 RtlGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.26100.1; SHA256 1cc3b103b25333ee2b79363bb898832a93576befd2e3a29817bd34cf7a3a102b"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 3A AA CD B6 F1 3E 3B 3C 27 99 11 5B 04 70 34 2B 01 00 00 00"
+match = "unique"
+find = "48 8D 15 5D 30 34 00 48 8D 4C 24 24 @hook[ E8 @original[ 93 4B F2 FF ] ] 85 C0 74 37"
+verify_patched = "48 8D 15 5D 30 34 00 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 37"
+[patch.u_1cc3b103b253_R.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_1cc3b103b253_R.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU1cc3b103b253R"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 6750944 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_e64c39474974_G]
+title = "G: w11-25H2 10.0.26100.6584 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.26100.6584; SHA256 e64c39474974c5f7b07eeb6845994e949e76d7dd5970991e25025e5d55d61873"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 07 6A 42 E6 6E C2 F8 66 EB 85 94 62 1A 7B 27 3B 01 00 00 00"
+match = "unique"
+find = "48 8D 15 65 0F 00 00 48 8D 4D E4 @hook[ E8 @original[ 2C 5E B5 FF ] ] 85 C0 74 35"
+verify_patched = "48 8D 15 65 0F 00 00 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 35"
+[patch.u_e64c39474974_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_e64c39474974_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUe64c39474974G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 7030816 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_e64c39474974_R]
+title = "R: w11-25H2 10.0.26100.6584 RtlGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.26100.6584; SHA256 e64c39474974c5f7b07eeb6845994e949e76d7dd5970991e25025e5d55d61873"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 07 6A 42 E6 6E C2 F8 66 EB 85 94 62 1A 7B 27 3B 01 00 00 00"
+match = "unique"
+find = "48 8D 15 56 F0 00 00 48 8D 4C 24 24 @hook[ E8 @original[ 1C 3F B6 FF ] ] 85 C0 74 36"
+verify_patched = "48 8D 15 56 F0 00 00 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 36"
+[patch.u_e64c39474974_R.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_e64c39474974_R.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUe64c39474974R"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 7030816 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_9b2063bdf3b5_G]
+title = "G: w11-26H1 10.0.28000.1575 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.28000.1575; SHA256 9b2063bdf3b5a20190a469e27a242f5ba10cfcff560bc3c08ed3283e35acf312"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 7D 63 EB D4 1E B4 9E 58 BF 1C 6E 4D AD 87 C2 A3 01 00 00 00"
+match = "unique"
+find = "48 8D 15 D1 38 00 00 48 8D 4D E4 @hook[ E8 @original[ D8 4F B3 FF ] ] 85 C0 74 35"
+verify_patched = "48 8D 15 D1 38 00 00 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 35"
+[patch.u_9b2063bdf3b5_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_9b2063bdf3b5_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU9b2063bdf3b5G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 7587168 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_9b2063bdf3b5_R]
+title = "R: w11-26H1 10.0.28000.1575 RtlGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.28000.1575; SHA256 9b2063bdf3b5a20190a469e27a242f5ba10cfcff560bc3c08ed3283e35acf312"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 7D 63 EB D4 1E B4 9E 58 BF 1C 6E 4D AD 87 C2 A3 01 00 00 00"
+match = "unique"
+find = "48 8D 15 22 F0 00 00 48 8D 4C 24 24 @hook[ E8 @original[ 28 07 B4 FF ] ] 85 C0 74 36"
+verify_patched = "48 8D 15 22 F0 00 00 48 8D 4C 24 24 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 36"
+[patch.u_9b2063bdf3b5_R.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_9b2063bdf3b5_R.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU9b2063bdf3b5R"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 7587168 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_e836e78030de_H]
+title = "H: vista-rtm-x64 6.0.6000.16386"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 4D 7D 22 E4 B4 6E 60 4A A9 C2 D6 66 72 18 6B A3 02 00 00 00"
+match = "unique"
+find = "48 8D 15 02 E6 FF FF 48 89 83 BC 38 00 00 8B 41 08 48 8D 4C 24 34 4C 8B C7 C6 83 C8 38 00 00 00 89 83 C4 38 00 00 @hook[ E8 @original[ 1E 57 E4 FF ] ] 44 8D 77 F5"
+verify_patched = "48 8D 15 02 E6 FF FF 48 89 83 BC 38 00 00 8B 41 08 48 8D 4C 24 34 4C 8B C7 C6 83 C8 38 00 00 00 89 83 C4 38 00 00 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 44 8D 77 F5"
+[patch.u_e836e78030de_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_e836e78030de_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUe836e78030deH"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 289296 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_e836e78030de_E]
+title = "E: vista-rtm-x64 6.0.6000.16386"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 4D 7D 22 E4 B4 6E 60 4A A9 C2 D6 66 72 18 6B A3 02 00 00 00"
+match = "unique"
+find = "48 8D 15 D6 E5 FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 F9 56 E4 FF ] 85 C0 0F @guard[ 85 ] FA 03 00 00 @vendor[ C6 83 3D 06 00 00 02 ]"
+verify_patched = "48 8D 15 D6 E5 FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 ?? ?? ?? ?? ] 85 C0 0F @guard[ 84 ] FA 03 00 00 @vendor[ 88 83 3D 06 00 00 90 ]"
+write.guard = "84"
+write.vendor = "88 83 3D 06 00 00 90"
+[patch.u_e836e78030de_E.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_e836e78030de_E.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUe836e78030deE"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+# @popf-asm: patches/asm/cpu_vendor_unknown_early_x64.s arch=64 key=payload fixups=true
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 26 81 39 47 65 6E 75 75 18 81 79
+  04 69 6E 65 49 75 0F 81 79 08 6E 74 65 6C 75 06
+  B8 02 00 00 00 C3 B8 03 00 00 00 C3 31 C0 C3
+"""
+fixups = []
+# END GENERATED
+
+
+
+[patch.u_e836e78030de_C]
+title = "C: vista-rtm-x64 6.0.6000.16386"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 4D 7D 22 E4 B4 6E 60 4A A9 C2 D6 66 72 18 6B A3 02 00 00 00"
+match = "unique"
+find = "01 74 17 83 F9 01 74 0B @hook[ B9 5D 00 00 00 ] @route[ E8 @bugcheck_rel[ 7F AC E4 FF ] ] CC"
+verify_patched = "01 74 17 83 F9 01 74 0B @hook[ E8 ?? ?? ?? ?? ] @route[ E9 @bugcheck_rel[ 08 00 00 00 ] ] CC"
+write.route = "E9 08 00 00 00"
+[patch.u_e836e78030de_C.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_e836e78030de_C.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUe836e78030deC"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@bugcheck_rel)", rva = 320032 }]
+# @popf-asm: patches/asm/cpu_vendor_cache_early_x64.s arch=64 key=payload fixups=true defsym=VIA_REMAINDER=2 map=bugcheck:$FOLLOW_REL32(@bugcheck_rel)
+# BEGIN GENERATED
+payload = """
+  83 F9 02 74 0A B9 5D 00 00 00 E9 00 00 00 00 C3
+"""
+fixups = [
+  { offset = 0xB, kind = "rel32", target = "$FOLLOW_REL32(@bugcheck_rel)" },
+]
+# END GENERATED
+
+
+
+[patch.u_ded8aec14cd2_H]
+title = "H: vista-sp1-x64 6.0.6001.18000"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 F8 50 FD AA 4A 1F F3 41 A9 9C EC BB 18 94 5C 1F 02 00 00 00"
+match = "unique"
+find = "48 8D 15 42 B9 FF FF 48 89 83 9C 39 00 00 8B 41 08 48 8D 4C 24 34 4C 8B C7 C6 83 A8 39 00 00 00 89 83 A4 39 00 00 @hook[ E8 @original[ 2E C1 E1 FF ] ] 44 8D 77 F5"
+verify_patched = "48 8D 15 42 B9 FF FF 48 89 83 9C 39 00 00 8B 41 08 48 8D 4C 24 34 4C 8B C7 C6 83 A8 39 00 00 00 89 83 A4 39 00 00 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 44 8D 77 F5"
+[patch.u_ded8aec14cd2_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_ded8aec14cd2_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUded8aec14cd2H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 319824 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_ded8aec14cd2_E]
+title = "E: vista-sp1-x64 6.0.6001.18000"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 F8 50 FD AA 4A 1F F3 41 A9 9C EC BB 18 94 5C 1F 02 00 00 00"
+match = "unique"
+find = "48 8D 15 16 B9 FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 09 C1 E1 FF ] 85 C0 0F @guard[ 85 ] 6E 04 00 00 @vendor[ C6 83 3D 06 00 00 02 ]"
+verify_patched = "48 8D 15 16 B9 FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 ?? ?? ?? ?? ] 85 C0 0F @guard[ 84 ] 6E 04 00 00 @vendor[ 88 83 3D 06 00 00 90 ]"
+write.guard = "84"
+write.vendor = "88 83 3D 06 00 00 90"
+[patch.u_ded8aec14cd2_E.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_ded8aec14cd2_E.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUded8aec14cd2E"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+# @popf-asm: patches/asm/cpu_vendor_unknown_early_x64.s arch=64 key=payload fixups=true
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 26 81 39 47 65 6E 75 75 18 81 79
+  04 69 6E 65 49 75 0F 81 79 08 6E 74 65 6C 75 06
+  B8 02 00 00 00 C3 B8 03 00 00 00 C3 31 C0 C3
+"""
+fixups = []
+# END GENERATED
+
+
+
+[patch.u_ded8aec14cd2_C]
+title = "C: vista-sp1-x64 6.0.6001.18000"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 F8 50 FD AA 4A 1F F3 41 A9 9C EC BB 18 94 5C 1F 02 00 00 00"
+match = "unique"
+find = "01 74 17 83 F9 01 74 0B @hook[ B9 5D 00 00 00 ] @route[ E8 @bugcheck_rel[ 2F 2B E2 FF ] ] CC"
+verify_patched = "01 74 17 83 F9 01 74 0B @hook[ E8 ?? ?? ?? ?? ] @route[ E9 @bugcheck_rel[ 08 00 00 00 ] ] CC"
+write.route = "E9 08 00 00 00"
+[patch.u_ded8aec14cd2_C.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_ded8aec14cd2_C.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUded8aec14cd2C"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@bugcheck_rel)", rva = 349024 }]
+# @popf-asm: patches/asm/cpu_vendor_cache_early_x64.s arch=64 key=payload fixups=true defsym=VIA_REMAINDER=2 map=bugcheck:$FOLLOW_REL32(@bugcheck_rel)
+# BEGIN GENERATED
+payload = """
+  83 F9 02 74 0A B9 5D 00 00 00 E9 00 00 00 00 C3
+"""
+fixups = [
+  { offset = 0xB, kind = "rel32", target = "$FOLLOW_REL32(@bugcheck_rel)" },
+]
+# END GENERATED
+
+
+
+[patch.u_dd8c36ac87b2_H]
+title = "H: vista-sp2 6.0.6002.18005"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.0.6002.18005; SHA256 dd8c36ac87b2db30d70b0ae9879608c52f4fc195f69abaac8032376b4786685b"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 00 BA C6 98 17 FE 41 42 BA 3F DB 91 59 95 EA 9C 02 00 00 00"
+match = "unique"
+find = "48 8D 15 C2 BA FF FF 48 89 83 9C 39 00 00 8B 41 08 48 8D 4C 24 34 4C 8B C7 C6 83 A8 39 00 00 00 89 83 A4 39 00 00 @hook[ E8 @original[ 7E 1D E2 FF ] ] 44 8D 77 F5"
+verify_patched = "48 8D 15 C2 BA FF FF 48 89 83 9C 39 00 00 8B 41 08 48 8D 4C 24 34 4C 8B C7 C6 83 A8 39 00 00 00 89 83 A4 39 00 00 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 44 8D 77 F5"
+[patch.u_dd8c36ac87b2_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_dd8c36ac87b2_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUdd8c36ac87b2H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 334864 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_dd8c36ac87b2_G]
+title = "G: vista-sp2 6.0.6002.18005 KiSetFeatureBits"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 6.0.6002.18005; SHA256 dd8c36ac87b2db30d70b0ae9879608c52f4fc195f69abaac8032376b4786685b"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 00 BA C6 98 17 FE 41 42 BA 3F DB 91 59 95 EA 9C 02 00 00 00"
+match = "unique"
+find = "48 8D 15 85 BA FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 @original[ 38 1D E2 FF ] ] 85 C0 0F 85"
+verify_patched = "48 8D 15 85 BA FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 0F 85"
+[patch.u_dd8c36ac87b2_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_dd8c36ac87b2_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUdd8c36ac87b2G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 334864 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_7fba129db114_H]
+title = "H: windows7-sp1 6.1.7601.17514"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.1.7601.17514; SHA256 7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B9 DB 44 38 17 20 67 49 BE 7A A4 A2 C2 04 30 FA 02 00 00 00"
+match = "unique"
+find = "48 8D 15 87 E5 FF FF 48 89 83 B8 4B 00 00 8B 41 08 41 8D 7D 0C 48 8D 4C 24 34 4C 8B C7 44 88 AB C4 4B 00 00 89 83 C0 4B 00 00 @hook[ E8 @original[ 9F EA DB FF ] ] 45 8D 7D 01"
+verify_patched = "48 8D 15 87 E5 FF FF 48 89 83 B8 4B 00 00 8B 41 08 41 8D 7D 0C 48 8D 4C 24 34 4C 8B C7 44 88 AB C4 4B 00 00 89 83 C0 4B 00 00 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 45 8D 7D 01"
+[patch.u_7fba129db114_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_7fba129db114_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU7fba129db114H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 487200 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_7fba129db114_G]
+title = "G: windows7-sp1 6.1.7601.17514 KiSetFeatureBits"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 6.1.7601.17514; SHA256 7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 B9 DB 44 38 17 20 67 49 BE 7A A4 A2 C2 04 30 FA 02 00 00 00"
+match = "unique"
+find = "48 8D 15 44 E5 FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 @original[ 57 EA DB FF ] ] 41 3B C5 0F"
+verify_patched = "48 8D 15 44 E5 FF FF 48 8D 4C 24 34 4C 8B C7 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 41 3B C5 0F"
+[patch.u_7fba129db114_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_7fba129db114_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU7fba129db114G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 487200 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_309d04e86480_H]
+title = "H: windows8-rtm 6.2.9200.16384"
+why = "Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests."
+applies = "AMD64 kernel 6.2.9200.16384; SHA256 309d04e864809f20f23c1fbc77cd10de0d581b078b132281cdb6a1b7bdeb475a"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 00 21 48 72 1C 1C 03 4A AE D8 C4 C7 1C 2E 8D 1D 02 00 00 00"
+match = "unique"
+find = "48 8D 15 16 65 00 00 48 8D 4C 24 24 44 8B C3 @hook[ E8 @original[ 29 F2 D0 FF ] ] 85 C0 0F 84"
+verify_patched = "48 8D 15 16 65 00 00 48 8D 4C 24 24 44 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 0F 84"
+[patch.u_309d04e86480_H.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_309d04e86480_H.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU309d04e86480H"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 467344 }]
+# @popf-asm: patches/asm/cpu_vendor_alias_x64.s arch=64 key=payload fixups=true defsym=MODE=1 map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 15 81 79
+  04 6E 47 65 6E 75 0C 81 79 08 75 69 6E 65 75 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+
+[patch.u_309d04e86480_G]
+title = "G: windows8-rtm 6.2.9200.16384 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 6.2.9200.16384; SHA256 309d04e864809f20f23c1fbc77cd10de0d581b078b132281cdb6a1b7bdeb475a"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 00 21 48 72 1C 1C 03 4A AE D8 C4 C7 1C 2E 8D 1D 02 00 00 00"
+match = "unique"
+find = "48 8D 15 0F 92 FF FF 48 8D 4C 24 24 4C 8B C3 @hook[ E8 @original[ 02 1F D0 FF ] ] F7 D8 1B C0"
+verify_patched = "48 8D 15 0F 92 FF FF 48 8D 4C 24 24 4C 8B C3 @hook[ E8 @original[ ?? ?? ?? ?? ] ] F7 D8 1B C0"
+[patch.u_309d04e86480_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_309d04e86480_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVU309d04e86480G"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 467344 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_a9b5c0a47f1c_G]
+title = "G: w11-22000.1 10.0.22000.1 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.22000.1; SHA256 a9b5c0a47f1c4606a94adb3674017cbd35448c3792c4d26f51847a3ffa8c7b7c"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 C3 F8 A9 0C A3 EC E2 61 D7 11 5E E4 9D 60 A5 18 01 00 00 00"
+match = "unique"
+find = "48 8D 15 B4 A0 FF FF 48 8D 4D E4 @hook[ E8 @original[ 7B 95 97 FF ] ] 85 C0 74 39"
+verify_patched = "48 8D 15 B4 A0 FF FF 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 39"
+[patch.u_a9b5c0a47f1c_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_a9b5c0a47f1c_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUa9b5c0a47f1cG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4022128 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED
+
+
+[patch.u_abb89f1b41fb_G]
+title = "G: w11-22000.9 10.0.22000.9 KiGetCpuVendor"
+why = "Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path."
+applies = "AMD64 kernel 10.0.22000.9; SHA256 abb89f1b41fb48c0ea5088e3882069e14ce20328e68b8bfd6c2f4433be9ebaeb"
+enabled = false
+option = "patch_unknown_cpu_vendors"
+required = true
+require_bytes = "52 53 44 53 69 E6 8B BC 68 EE 62 62 48 50 C7 F8 95 85 85 CF 01 00 00 00"
+match = "unique"
+find = "48 8D 15 96 A1 FF FF 48 8D 4D E4 @hook[ E8 @original[ 7D 95 97 FF ] ] 85 C0 74 39"
+verify_patched = "48 8D 15 96 A1 FF FF 48 8D 4D E4 @hook[ E8 @original[ ?? ?? ?? ?? ] ] 85 C0 74 39"
+[patch.u_abb89f1b41fb_G.detour]
+kind = "call"
+from = "hook"
+len = 5
+[patch.u_abb89f1b41fb_G.cave]
+alloc = "find_exec_cave"
+allow_append = false
+magic = "WVUabb89f1b41fbG"
+required_characteristics = 0x68000020
+forbidden_characteristics = 0x80000000
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 4022128 }]
+# @popf-asm: patches/asm/cpu_vendor_unknown_x64.s arch=64 key=payload fixups=true map=strncmp:$FOLLOW_REL32(@original)
+# BEGIN GENERATED
+payload = """
+  49 83 F8 0C 75 1D 81 39 48 79 67 6F 75 12 81 79
+  04 6E 47 65 6E 75 09 81 79 08 75 69 6E 65 74 03
+  31 C0 C3 E9 00 00 00 00
+"""
+fixups = [
+  { offset = 0x24, kind = "rel32", target = "$FOLLOW_REL32(@original)" },
+]
+# END GENERATED

@@ -802,6 +802,652 @@ Overwrites the first 2 bytes of the exported KeBugCheckEx routine with `EB FE`
 fires before KD/windbg can attach, the CPU spins cleanly at KeBugCheckEx entry so
 QEMU GDB can inspect guest registers, walk the stack, and read the failing entry.
 
+### Experimental CPU compatibility
+
+#### `ntoskrnl.known_cpu_vendors` (legacy alias: `kernel_known_cpu_vendors`) — Experimental x64 CPU vendor backports
+
+- **File:** [`patches/ntoskrnl/known_cpu_vendors.popf`](../patches/ntoskrnl/known_cpu_vendors.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Add missing Hygon, Centaur and Shanghai recognition while retaining existing vendors and instruction checks.
+
+##### `b_2676bd81b52e_H` — H: win81 6.3.9600.17415 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.3.9600.17415; SHA256 2676bd81b52e8e35d149d8753eb0c438f04c3bbbc11348f9f34758dbee26c843
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_2676bd81b52e_S` — S: win81 6.3.9600.17415 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.3.9600.17415; SHA256 2676bd81b52e8e35d149d8753eb0c438f04c3bbbc11348f9f34758dbee26c843
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_5788ef18e2cd_S` — S: win10 10.0.19041.3803 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.3803; SHA256 5788ef18e2cdbc8bdddf1ddfaf2975652df18c469e11db0d51c98970e6c4636e
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_a018b484837d_H` — H: win7rtm 6.1.7600.16385 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7600.16385; SHA256 a018b484837d46bf6900044ba9f33f854b38a833d6ee4d68786576923f367e2e
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_a018b484837d_S` — S: win7rtm 6.1.7600.16385 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7600.16385; SHA256 a018b484837d46bf6900044ba9f33f854b38a833d6ee4d68786576923f367e2e
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_eac3a1bedadc_H` — H: xpx64-sp2-mp 5.2.3790.3959 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_eac3a1bedadc_E` — E: xpx64-sp2-mp 5.2.3790.3959 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_eac3a1bedadc_C` — C: xpx64-sp2-mp 5.2.3790.3959 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_0415fa7f9319_H` — H: xpx64-sp2-up 5.2.3790.3959 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_0415fa7f9319_E` — E: xpx64-sp2-up 5.2.3790.3959 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_0415fa7f9319_C` — C: xpx64-sp2-up 5.2.3790.3959 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_57a0ff848e21_H` — H: w10-1507 10.0.10240.16384 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10240.16384; SHA256 57a0ff848e21e3c79525cfed69141455680f5fe06b46c086775b50da0ca582a5
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_57a0ff848e21_S` — S: w10-1507 10.0.10240.16384 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10240.16384; SHA256 57a0ff848e21e3c79525cfed69141455680f5fe06b46c086775b50da0ca582a5
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_bbbb647ad2f7_H` — H: w10-1511 10.0.10586.0 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10586.0; SHA256 bbbb647ad2f73cb0e968597e527e6334a8ee4c53e9845ca941bbbccc7d113699
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_bbbb647ad2f7_S` — S: w10-1511 10.0.10586.0 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10586.0; SHA256 bbbb647ad2f73cb0e968597e527e6334a8ee4c53e9845ca941bbbccc7d113699
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_dc7c834054d8_H` — H: w10-1607 10.0.14393.0 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.14393.0; SHA256 dc7c834054d80629c1f643599914c3824b05d933b50087cd82d26b5f844158c5
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_dc7c834054d8_S` — S: w10-1607 10.0.14393.0 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.14393.0; SHA256 dc7c834054d80629c1f643599914c3824b05d933b50087cd82d26b5f844158c5
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_8373267ef4dc_H` — H: w10-1703 10.0.15063.0 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.15063.0; SHA256 8373267ef4dceb7999ccfa9c3c47e75c2623f5aa16a5e46baf2a394faaf5d77f
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_8373267ef4dc_S` — S: w10-1703 10.0.15063.0 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.15063.0; SHA256 8373267ef4dceb7999ccfa9c3c47e75c2623f5aa16a5e46baf2a394faaf5d77f
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_fdf3472d58dd_H` — H: w10-1709 10.0.16299.15 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.16299.15; SHA256 fdf3472d58ddb404e91ced547ca96f872a8cd719db6ab5e00ef7715dff113cf6
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_fdf3472d58dd_S` — S: w10-1709 10.0.16299.15 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.16299.15; SHA256 fdf3472d58ddb404e91ced547ca96f872a8cd719db6ab5e00ef7715dff113cf6
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_804e60c6dfa0_H` — H: w10-1803 10.0.17134.1 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.1; SHA256 804e60c6dfa0591037b73cfacf7e2cd8eedfffa047ceffc050181289195fd352
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_804e60c6dfa0_S` — S: w10-1803 10.0.17134.1 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.1; SHA256 804e60c6dfa0591037b73cfacf7e2cd8eedfffa047ceffc050181289195fd352
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_1bb29ea42923_S` — S: w10-1809 10.0.17763.1 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17763.1; SHA256 1bb29ea42923e145d74a74c802a46f5debcfcba218166e75503cf0f041760acb
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_3033be1f35f4_S` — S: w10-1903 10.0.18362.30 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.18362.30; SHA256 3033be1f35f4bb17ea3049fc4132d30a3fbaa1bfd26b5444313641f1530b2326
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_bf8b1023243d_S` — S: w10-1909 10.0.18362.418 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.18362.418; SHA256 bf8b1023243dd8764d2b71a9156b782b4b84c61509c8d7edceb062ff798715b5
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_c95935ab9079_S` — S: w10-2004 10.0.19041.264 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.264; SHA256 c95935ab90796a0707027d87ab3beb018a366df653d340f29283cb7066d9124e
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_a577850d67d1_S` — S: w10-20H2 10.0.19041.508 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.508; SHA256 a577850d67d1b4df94e64b3309169e20f3850d4bfa54c40dc9f4f09722e2f5ea
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_fd167e59573a_S` — S: w10-21H1 10.0.19041.928 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.928; SHA256 fd167e59573a944b4170e9e167861484a74d79d84c39202bc7d87890a85f175b
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_11dce42a13a4_S` — S: w10-21H2 10.0.19041.1288 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.1288; SHA256 11dce42a13a49f025856414748b03e62db7c955d6894a3c36cb3776aa45be857
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_cc9b3a6c057c_S` — S: w10-22H2 10.0.19041.2006 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.2006; SHA256 cc9b3a6c057ca31d0886c8efb7965a4c47e2d80fd0185d9b9fa55c5dc1d0dc55
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_44b4ed382585_H` — H: w10-1803-late 10.0.17134.2208 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.2208; SHA256 44b4ed38258580f0b5db439efb4f4dda362965c4049ec83be855a174a087cf11
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_44b4ed382585_S` — S: w10-1803-late 10.0.17134.2208 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.2208; SHA256 44b4ed38258580f0b5db439efb4f4dda362965c4049ec83be855a174a087cf11
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_e836e78030de_H` — H: vista-rtm-x64 6.0.6000.16386 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_e836e78030de_E` — E: vista-rtm-x64 6.0.6000.16386 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_e836e78030de_C` — C: vista-rtm-x64 6.0.6000.16386 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_ded8aec14cd2_H` — H: vista-sp1-x64 6.0.6001.18000 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_ded8aec14cd2_E` — E: vista-sp1-x64 6.0.6001.18000 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_ded8aec14cd2_C` — C: vista-sp1-x64 6.0.6001.18000 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_dd8c36ac87b2_H` — H: vista-sp2 6.0.6002.18005 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6002.18005; SHA256 dd8c36ac87b2db30d70b0ae9879608c52f4fc195f69abaac8032376b4786685b
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_dd8c36ac87b2_S` — S: vista-sp2 6.0.6002.18005 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6002.18005; SHA256 dd8c36ac87b2db30d70b0ae9879608c52f4fc195f69abaac8032376b4786685b
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_7fba129db114_H` — H: windows7-sp1 6.1.7601.17514 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7601.17514; SHA256 7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_7fba129db114_S` — S: windows7-sp1 6.1.7601.17514 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7601.17514; SHA256 7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_309d04e86480_H` — H: windows8-rtm 6.2.9200.16384 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.2.9200.16384; SHA256 309d04e864809f20f23c1fbc77cd10de0d581b078b132281cdb6a1b7bdeb475a
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `b_309d04e86480_S` — S: windows8-rtm 6.2.9200.16384 (`option: patch_known_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.2.9200.16384; SHA256 309d04e864809f20f23c1fbc77cd10de0d581b078b132281cdb6a1b7bdeb475a
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+#### `ntoskrnl.unknown_cpu_vendors` (legacy alias: `kernel_unknown_cpu_vendors`) — Experimental x64 unknown CPU vendor fallback
+
+- **File:** [`patches/ntoskrnl/unknown_cpu_vendors.popf`](../patches/ntoskrnl/unknown_cpu_vendors.popf)
+- **Architecture:** `x64`
+- **Targets:** `Windows/System32/ntoskrnl.exe`
+- **Summary:** Admit arbitrary CPUID vendor text through VIA dispatch, preserving known AMD/Intel/Hygon classifications and feature checks.
+
+##### `u_2676bd81b52e_H` — H: win81 6.3.9600.17415 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.3.9600.17415; SHA256 2676bd81b52e8e35d149d8753eb0c438f04c3bbbc11348f9f34758dbee26c843
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_2676bd81b52e_G` — G: win81 6.3.9600.17415 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.3.9600.17415; SHA256 2676bd81b52e8e35d149d8753eb0c438f04c3bbbc11348f9f34758dbee26c843
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_5788ef18e2cd_G` — G: win10 10.0.19041.3803 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.3803; SHA256 5788ef18e2cdbc8bdddf1ddfaf2975652df18c469e11db0d51c98970e6c4636e
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_179155e59720_G` — G: host 10.0.26100.10248 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.26100.10248; SHA256 179155e59720732fe7f6fe7ca7e2d2d96c5c0eee57dc545218b6de2401e65f25
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_179155e59720_R` — R: host 10.0.26100.10248 RtlGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.26100.10248; SHA256 179155e59720732fe7f6fe7ca7e2d2d96c5c0eee57dc545218b6de2401e65f25
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_a018b484837d_H` — H: win7rtm 6.1.7600.16385 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7600.16385; SHA256 a018b484837d46bf6900044ba9f33f854b38a833d6ee4d68786576923f367e2e
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_a018b484837d_G` — G: win7rtm 6.1.7600.16385 KiSetFeatureBits (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7600.16385; SHA256 a018b484837d46bf6900044ba9f33f854b38a833d6ee4d68786576923f367e2e
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_eac3a1bedadc_H` — H: xpx64-sp2-mp 5.2.3790.3959 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_eac3a1bedadc_E` — E: xpx64-sp2-mp 5.2.3790.3959 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_eac3a1bedadc_C` — C: xpx64-sp2-mp 5.2.3790.3959 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 eac3a1bedadc4c7bef6cb364f88afa0018e5efe04996b5800fa11b7851ecb2de
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_0415fa7f9319_H` — H: xpx64-sp2-up 5.2.3790.3959 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_0415fa7f9319_E` — E: xpx64-sp2-up 5.2.3790.3959 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_0415fa7f9319_C` — C: xpx64-sp2-up 5.2.3790.3959 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 5.2.3790.3959; SHA256 0415fa7f9319bb0c57bea7d439a5b73244bb5838510631c18222fbd081c878c0
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_57a0ff848e21_H` — H: w10-1507 10.0.10240.16384 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10240.16384; SHA256 57a0ff848e21e3c79525cfed69141455680f5fe06b46c086775b50da0ca582a5
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_57a0ff848e21_G` — G: w10-1507 10.0.10240.16384 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10240.16384; SHA256 57a0ff848e21e3c79525cfed69141455680f5fe06b46c086775b50da0ca582a5
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_bbbb647ad2f7_H` — H: w10-1511 10.0.10586.0 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10586.0; SHA256 bbbb647ad2f73cb0e968597e527e6334a8ee4c53e9845ca941bbbccc7d113699
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_bbbb647ad2f7_G` — G: w10-1511 10.0.10586.0 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.10586.0; SHA256 bbbb647ad2f73cb0e968597e527e6334a8ee4c53e9845ca941bbbccc7d113699
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_dc7c834054d8_H` — H: w10-1607 10.0.14393.0 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.14393.0; SHA256 dc7c834054d80629c1f643599914c3824b05d933b50087cd82d26b5f844158c5
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_dc7c834054d8_G` — G: w10-1607 10.0.14393.0 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.14393.0; SHA256 dc7c834054d80629c1f643599914c3824b05d933b50087cd82d26b5f844158c5
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_8373267ef4dc_H` — H: w10-1703 10.0.15063.0 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.15063.0; SHA256 8373267ef4dceb7999ccfa9c3c47e75c2623f5aa16a5e46baf2a394faaf5d77f
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_8373267ef4dc_G` — G: w10-1703 10.0.15063.0 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.15063.0; SHA256 8373267ef4dceb7999ccfa9c3c47e75c2623f5aa16a5e46baf2a394faaf5d77f
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_fdf3472d58dd_H` — H: w10-1709 10.0.16299.15 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.16299.15; SHA256 fdf3472d58ddb404e91ced547ca96f872a8cd719db6ab5e00ef7715dff113cf6
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_fdf3472d58dd_G` — G: w10-1709 10.0.16299.15 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.16299.15; SHA256 fdf3472d58ddb404e91ced547ca96f872a8cd719db6ab5e00ef7715dff113cf6
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_804e60c6dfa0_H` — H: w10-1803 10.0.17134.1 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.1; SHA256 804e60c6dfa0591037b73cfacf7e2cd8eedfffa047ceffc050181289195fd352
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_804e60c6dfa0_G` — G: w10-1803 10.0.17134.1 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.1; SHA256 804e60c6dfa0591037b73cfacf7e2cd8eedfffa047ceffc050181289195fd352
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_1bb29ea42923_G` — G: w10-1809 10.0.17763.1 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17763.1; SHA256 1bb29ea42923e145d74a74c802a46f5debcfcba218166e75503cf0f041760acb
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_3033be1f35f4_G` — G: w10-1903 10.0.18362.30 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.18362.30; SHA256 3033be1f35f4bb17ea3049fc4132d30a3fbaa1bfd26b5444313641f1530b2326
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_bf8b1023243d_G` — G: w10-1909 10.0.18362.418 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.18362.418; SHA256 bf8b1023243dd8764d2b71a9156b782b4b84c61509c8d7edceb062ff798715b5
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_c95935ab9079_G` — G: w10-2004 10.0.19041.264 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.264; SHA256 c95935ab90796a0707027d87ab3beb018a366df653d340f29283cb7066d9124e
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_a577850d67d1_G` — G: w10-20H2 10.0.19041.508 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.508; SHA256 a577850d67d1b4df94e64b3309169e20f3850d4bfa54c40dc9f4f09722e2f5ea
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_fd167e59573a_G` — G: w10-21H1 10.0.19041.928 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.928; SHA256 fd167e59573a944b4170e9e167861484a74d79d84c39202bc7d87890a85f175b
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_11dce42a13a4_G` — G: w10-21H2 10.0.19041.1288 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.1288; SHA256 11dce42a13a49f025856414748b03e62db7c955d6894a3c36cb3776aa45be857
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_cc9b3a6c057c_G` — G: w10-22H2 10.0.19041.2006 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.19041.2006; SHA256 cc9b3a6c057ca31d0886c8efb7965a4c47e2d80fd0185d9b9fa55c5dc1d0dc55
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_44b4ed382585_H` — H: w10-1803-late 10.0.17134.2208 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.2208; SHA256 44b4ed38258580f0b5db439efb4f4dda362965c4049ec83be855a174a087cf11
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_44b4ed382585_G` — G: w10-1803-late 10.0.17134.2208 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.17134.2208; SHA256 44b4ed38258580f0b5db439efb4f4dda362965c4049ec83be855a174a087cf11
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_945b23dbe1c6_G` — G: w11-22H2 10.0.22621.382 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.22621.382; SHA256 945b23dbe1c67bb89dd9ed1428d1779d31857c92803696642de5bb921c0cc9f8
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_945b23dbe1c6_R` — R: w11-22H2 10.0.22621.382 RtlGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.22621.382; SHA256 945b23dbe1c67bb89dd9ed1428d1779d31857c92803696642de5bb921c0cc9f8
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_66b99e612787_G` — G: w11-21H2 10.0.22000.194 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.22000.194; SHA256 66b99e6127876245e25e004ab66928934f0f18d3a2011f5f359686a60d1ca924
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_bf8489d981ea_G` — G: w11-23H2 10.0.22621.2428 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.22621.2428; SHA256 bf8489d981ea5d73dfb29b883405d68590f2b0b74dc2e9796e35cc1849c56826
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_bf8489d981ea_R` — R: w11-23H2 10.0.22621.2428 RtlGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.22621.2428; SHA256 bf8489d981ea5d73dfb29b883405d68590f2b0b74dc2e9796e35cc1849c56826
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_1cc3b103b253_G` — G: w11-24H2 10.0.26100.1 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.26100.1; SHA256 1cc3b103b25333ee2b79363bb898832a93576befd2e3a29817bd34cf7a3a102b
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_1cc3b103b253_R` — R: w11-24H2 10.0.26100.1 RtlGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.26100.1; SHA256 1cc3b103b25333ee2b79363bb898832a93576befd2e3a29817bd34cf7a3a102b
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_e64c39474974_G` — G: w11-25H2 10.0.26100.6584 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.26100.6584; SHA256 e64c39474974c5f7b07eeb6845994e949e76d7dd5970991e25025e5d55d61873
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_e64c39474974_R` — R: w11-25H2 10.0.26100.6584 RtlGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.26100.6584; SHA256 e64c39474974c5f7b07eeb6845994e949e76d7dd5970991e25025e5d55d61873
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_9b2063bdf3b5_G` — G: w11-26H1 10.0.28000.1575 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.28000.1575; SHA256 9b2063bdf3b5a20190a469e27a242f5ba10cfcff560bc3c08ed3283e35acf312
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_9b2063bdf3b5_R` — R: w11-26H1 10.0.28000.1575 RtlGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.28000.1575; SHA256 9b2063bdf3b5a20190a469e27a242f5ba10cfcff560bc3c08ed3283e35acf312
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_e836e78030de_H` — H: vista-rtm-x64 6.0.6000.16386 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_e836e78030de_E` — E: vista-rtm-x64 6.0.6000.16386 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_e836e78030de_C` — C: vista-rtm-x64 6.0.6000.16386 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6000.16386; SHA256 e836e78030def86d1a5abfe84c6750931a79498e9407b1c701984ddc17109467
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_ded8aec14cd2_H` — H: vista-sp1-x64 6.0.6001.18000 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_ded8aec14cd2_E` — E: vista-sp1-x64 6.0.6001.18000 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_ded8aec14cd2_C` — C: vista-sp1-x64 6.0.6001.18000 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6001.18000; SHA256 ded8aec14cd227e577d119ca965a7038992022636d93eb00b55ebdd61729cf74
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_dd8c36ac87b2_H` — H: vista-sp2 6.0.6002.18005 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6002.18005; SHA256 dd8c36ac87b2db30d70b0ae9879608c52f4fc195f69abaac8032376b4786685b
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_dd8c36ac87b2_G` — G: vista-sp2 6.0.6002.18005 KiSetFeatureBits (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.0.6002.18005; SHA256 dd8c36ac87b2db30d70b0ae9879608c52f4fc195f69abaac8032376b4786685b
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_7fba129db114_H` — H: windows7-sp1 6.1.7601.17514 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7601.17514; SHA256 7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_7fba129db114_G` — G: windows7-sp1 6.1.7601.17514 KiSetFeatureBits (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.1.7601.17514; SHA256 7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_309d04e86480_H` — H: windows8-rtm 6.2.9200.16384 (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.2.9200.16384; SHA256 309d04e864809f20f23c1fbc77cd10de0d581b078b132281cdb6a1b7bdeb475a
+
+Backport a reviewed vendor classification/dispatch without replacing existing vendor strings or changing mandatory feature tests.
+
+##### `u_309d04e86480_G` — G: windows8-rtm 6.2.9200.16384 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 6.2.9200.16384; SHA256 309d04e864809f20f23c1fbc77cd10de0d581b078b132281cdb6a1b7bdeb475a
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_a9b5c0a47f1c_G` — G: w11-22000.1 10.0.22000.1 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.22000.1; SHA256 a9b5c0a47f1c4606a94adb3674017cbd35448c3792c4d26f51847a3ffa8c7b7c
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
+##### `u_abb89f1b41fb_G` — G: w11-22000.9 10.0.22000.9 KiGetCpuVendor (`option: patch_unknown_cpu_vendors`, default `false`)
+
+- **Applies:** AMD64 kernel 10.0.22000.9; SHA256 abb89f1b41fb48c0ea5088e3882069e14ce20328e68b8bfd6c2f4433be9ebaeb
+
+Admit fixed 12-byte vendor text through the existing VIA classification while retaining the later native Hygon path.
+
 ### Legacy CPU (CMPXCHG16B / PREFETCHW)
 
 #### `ntoskrnl.cx16` (legacy alias: `kernel_cx16`) — Windows NT Kernel — CMPXCHG16B / LAHF / PREFETCHW Emulation
