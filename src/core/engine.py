@@ -979,20 +979,30 @@ def apply_popf_to_image(
             )
         return result
 
-    for rule in spec.rules:
-        rr = _execute_rule(img, spec, rule, opts)
-        result.rule_results.append(rr)
-        if not verbose or rr.status == PatchStatus.SKIPPED_DISABLED or not rr.message:
-            continue
-        if rr.status == PatchStatus.PATCHED:
-            print(f"[+] {rr.message}")
-        elif rr.status == PatchStatus.ALREADY_PATCHED:
-            print(f"[*] Notice: {rr.message}")
-        elif rr.status == PatchStatus.SKIPPED_NOT_APPLICABLE:
-            if rr.message:
-                print(f"[-] Notice: {rr.message}")
-        else:
-            print(f"[-] Warning: {rr.message}")
+    snapshot = bytes(img.data)
+    try:
+        for rule in spec.rules:
+            rr = _execute_rule(img, spec, rule, opts)
+            result.rule_results.append(rr)
+            if verbose and rr.status != PatchStatus.SKIPPED_DISABLED and rr.message:
+                if rr.status == PatchStatus.PATCHED:
+                    print(f"[+] {rr.message}")
+                elif rr.status == PatchStatus.ALREADY_PATCHED:
+                    print(f"[*] Notice: {rr.message}")
+                elif rr.status == PatchStatus.SKIPPED_NOT_APPLICABLE:
+                    print(f"[-] Notice: {rr.message}")
+                else:
+                    print(f"[-] Warning: {rr.message}")
+            if rr.status in (PatchStatus.FAILED_ERROR, PatchStatus.FAILED_NOT_FOUND):
+                break
+    except BaseException:
+        img.data[:] = snapshot
+        img.reload()
+        raise
+
+    if result.failed:
+        img.data[:] = snapshot
+        img.reload()
 
     return result
 

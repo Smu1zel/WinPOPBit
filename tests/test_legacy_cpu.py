@@ -360,6 +360,45 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
             self.assertNotIn(b"\x44\x33\x22\x11", img.data)
             self.assertNotIn(b"\x88\x77\x66\x55", img.data)
 
+    def test_ud_handlers_clear_rf_arm_tf_and_handle_lahf_prefixes(self):
+        """Verify all four #UD handlers consume RF, arm TF before IRETQ, and bound 66/67 LAHF prefixes."""
+        from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+        from src.core.pattern import parse_byte_block
+
+        spec_cx16 = load_popf(ROOT / "patches" / "ntoskrnl" / "cx16.popf")
+        rule_cx16 = next(r for r in spec_cx16.rules if r.name == "cx16_emulation")
+        spec_24 = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule_24 = next(r for r in spec_24.rules if r.name == "legacy_24h2")
+
+        blobs = {
+            "cx16_tramp": parse_byte_block(rule_cx16.params["tramp_payload"]),
+            "lahf_stub": parse_byte_block(rule_cx16.params["lahf_payload"]),
+            "ud24": parse_byte_block(rule_24.params["ud24_payload"]),
+            "ud27_ext": parse_byte_block(rule_24.params["ud27_ext_payload"]),
+        }
+        md = Cs(CS_ARCH_X86, CS_MODE_64)
+        for name, blob in blobs.items():
+            insns = list(md.disasm(blob, 0))
+            mnems = [i.mnemonic for i in insns]
+            text = "\n".join(f"{i.mnemonic} {i.op_str}" for i in insns)
+            self.assertIn(
+                "0xfffeffff",
+                text,
+                f"{name} missing RF (~0x10000) clear on success exit",
+            )
+            # pushfq; or qword ptr [rsp], 0x100; popfq; iretq
+            found_tf_iret = any(
+                mnems[i : i + 4] == ["pushfq", "or", "popfq", "iretq"]
+                and "0x100" in insns[i + 1].op_str
+                for i in range(len(mnems) - 3)
+            )
+            self.assertTrue(
+                found_tf_iret, f"{name} missing live TF arm immediately before iretq"
+            )
+            if name in ("cx16_tramp", "ud24"):
+                self.assertIn("0x66", text, f"{name} missing 0x66 LAHF prefix check")
+                self.assertIn("0x67", text, f"{name} missing 0x67 LAHF prefix check")
+
 
 if __name__ == "__main__":
     unittest.main()

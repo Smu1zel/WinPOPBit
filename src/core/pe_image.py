@@ -73,10 +73,9 @@ def fix_pe_checksum(file_path: str) -> bool:
         )
 
     try:
-        pe = pefile.PE(file_path)
-        pe.OPTIONAL_HEADER.CheckSum = pe.generate_checksum()
-        pe.write(file_path)
-        pe.close()
+        with pefile.PE(file_path) as pe:
+            pe.OPTIONAL_HEADER.CheckSum = pe.generate_checksum()
+            pe.write(file_path)
         return True
     except Exception as e:
         print(f"[-] Failed to update PE CheckSum: {e}")
@@ -129,11 +128,11 @@ class PEImage:
 
     @property
     def is_x86(self) -> bool:
-        return self.machine == MACHINE_I386
+        return self.machine == MACHINE_I386 and self.pe.OPTIONAL_HEADER.Magic == 0x10B
 
     @property
     def is_x64(self) -> bool:
-        return self.machine == MACHINE_AMD64
+        return self.machine == MACHINE_AMD64 and self.pe.OPTIONAL_HEADER.Magic == 0x20B
 
     @property
     def image_base(self) -> int:
@@ -156,7 +155,10 @@ class PEImage:
         self.pe = pefile.PE(data=bytes(self.data), fast_load=True)
         self._exports = None
         self._imports_parsed = False
-        self._pdata = None
+        self._exports_parsed = False
+        self._pdata_ranges = None
+        self._pdata_starts = None
+        self._x64_lea_index = None
 
     def set_entrypoint_rva(self, new_rva: int) -> int:
         """Updates `OptionalHeader.AddressOfEntryPoint` and returns the previous RVA."""
@@ -269,15 +271,30 @@ class PEImage:
         if self._pdata_ranges is None:
             raw = bytes(self.data)
             ranges: list[tuple[int, int]] = []
-            for sec in self.pe.sections:
-                if sec.Name.rstrip(b"\x00") == b".pdata":
-                    off = sec.PointerToRawData
-                    sz = min(sec.SizeOfRawData, sec.Misc_VirtualSize)
-                    for i in range(0, sz - 11, 12):
-                        b, e, _ = struct.unpack_from("<III", raw, off + i)
-                        if b and e > b:
-                            ranges.append((b, e))
-                    break
+            location: tuple[int, int] | None = None
+            directories = self.pe.OPTIONAL_HEADER.DATA_DIRECTORY
+            if len(directories) > 3 and directories[3].VirtualAddress:
+                directory = directories[3]
+                for sec in self.pe.sections:
+                    delta = directory.VirtualAddress - sec.VirtualAddress
+                    if 0 <= delta and delta + directory.Size <= sec.SizeOfRawData:
+                        location = (sec.PointerToRawData + delta, directory.Size)
+                        break
+            if location is None:
+                for sec in self.pe.sections:
+                    if sec.Name.rstrip(b"\x00") == b".pdata":
+                        location = (
+                            sec.PointerToRawData,
+                            min(sec.SizeOfRawData, sec.Misc_VirtualSize),
+                        )
+                        break
+            if location is not None:
+                off, sz = location
+                limit = min(off + sz, len(raw))
+                for i in range(off, limit - 11, 12):
+                    b, e, _ = struct.unpack_from("<III", raw, i)
+                    if b and e > b:
+                        ranges.append((b, e))
             ranges.sort()
             self._pdata_ranges = ranges
             self._pdata_starts = [r[0] for r in ranges]
@@ -494,6 +511,9 @@ class PEImage:
         """Updates a PE section's `Misc_VirtualSize` directly in `self.data`."""
         if new_vsize > sec.Misc_VirtualSize:
             struct.pack_into("<I", self.data, sec.get_file_offset() + 8, new_vsize)
+            # Keep the in-memory section header in sync so subsequent cave
+            # allocations in the same section do not overlap earlier payloads.
+            sec.Misc_VirtualSize = new_vsize
 
     def find_exec_cave(
         self,

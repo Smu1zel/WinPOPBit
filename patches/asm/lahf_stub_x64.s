@@ -30,7 +30,11 @@ lahfstub:
     and  r9d, 0xD5
     and  dword ptr [rsp+0x30], 0xFFFFFF2A
     or   dword ptr [rsp+0x30], r9d
-2:  inc  qword ptr [rsp+0x20]
+2:  inc  r8
+    mov  qword ptr [rsp+0x20], r8
+    cli
+    # Consume the fault's automatic RF so the next instruction's breakpoint fires.
+    and  dword ptr [rsp+0x30], ~0x10000
     mov  r9, qword ptr [rsp+0x28]
     test r9b, 3
     jz   3f
@@ -39,5 +43,12 @@ lahfstub:
     pop  r10
     pop  r9
     pop  r8
-    iretq
+    # If saved TF was set, arm live TF for IRET itself so hardware delivers
+    # #DB immediately at the completed instruction's next RIP with DR6.BS.
+    test dword ptr [rsp+0x10], 0x100
+    jz   4f
+    pushfq
+    or   qword ptr [rsp], 0x100
+    popfq
+4:  iretq
 __popf_end:
