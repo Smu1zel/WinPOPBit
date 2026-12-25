@@ -13,6 +13,7 @@ into a release zip archive containing:
   - docs/POPF_SPEC.md and docs/PATCHES.md
   - LICENSE
   - LICENSE.PEFILE
+  - LICNESE.CAPSTONE
   - blobs/README.txt
   - README.html (compiled from README.md at runtime)
   - GUIDE_WIN11.html (compiled from GUIDE_WIN11.md at runtime)
@@ -527,6 +528,7 @@ def create_release_zip(root_dir: Path, exe_path: Path, output_zip: Path):
         (exe_path, "winpopbit.exe"),
         (root_dir / "LICENSE", "LICENSE"),
         (root_dir / "LICENSE.PEFILE", "LICENSE.PEFILE"),
+        (root_dir / "LICENSE.CAPSTONE", "LICENSE.CAPSTONE"),
         (root_dir / "blobs" / "README.txt", "blobs/README.txt"),
     ]
 
