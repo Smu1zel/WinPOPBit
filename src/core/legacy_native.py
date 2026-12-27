@@ -541,8 +541,11 @@ def find_mi_get_pte_address(
 
 
 def decode_popcnt64_insn(buf: bytes, pos: int):
-    """Decode 64-bit `F3 4x 0F B8 ModRM [SIB] [disp]`.
-    Returns (insn_len, push_src_bytes, pop_dst_bytes) or None.
+    """Decode 64-bit `F3 4x 0F B8 ModRM [SIB] [disp]` for register-passed POPCNT thunks.
+
+    Returns `(insn_len, load_src_to_rax, store_rax_to_dst)` or `None`.
+    When `dst == rax`, `store_rax_to_dst` is empty so the thunk tail-jumps to
+    `popcnt_core` (or sites with `popcnt rax, rax` call `popcnt_core` directly).
     """
     rex = buf[pos + 1]
     if not (0x48 <= rex <= 0x4F):
@@ -551,23 +554,32 @@ def decode_popcnt64_insn(buf: bytes, pos: int):
     mod = (modrm >> 6) & 3
     reg = ((modrm >> 3) & 7) | ((rex & 4) << 1)
     rm = (modrm & 7) | ((rex & 1) << 3)
+    stack_adj = 8 if reg == 0 else 16  # call (+8), plus push rax (+8) when dst != rax
 
-    if reg < 8:
-        pop_dst = bytes([0x58 + reg])
+    if reg == 0:
+        store_dst = b""
     else:
-        pop_dst = bytes([0x41, 0x58 + (reg - 8)])
+        store_dst = bytes(
+            [0x48 | (4 if reg >= 8 else 0), 0x8B, 0xC0 | ((reg & 7) << 3)]
+        )  # mov dst, rax
 
     if mod == 3:
-        if rm < 8:
-            push_src = bytes([0x50 + rm])
+        if rm == 0:
+            load_src = b""  # source is already in rax
+        elif rm == 4:
+            load_src = bytes([0x48, 0x8D, 0x44, 0x24, stack_adj])  # lea rax, [rsp+adj]
         else:
-            push_src = bytes([0x41, 0x50 + (rm - 8)])
-        return (5, push_src, pop_dst)
+            load_src = bytes(
+                [0x48 | (1 if rm >= 8 else 0), 0x8B, 0xC0 | (rm & 7)]
+            )  # mov rax, rm
+        return (5, load_src, store_dst)
 
     cur = 5
     has_sib = (rm & 7) == 4
     sib = 0
     if has_sib:
+        if pos + cur >= len(buf):
+            return None
         sib = buf[pos + cur]
         cur += 1
     disp_len = 0
@@ -581,41 +593,35 @@ def decode_popcnt64_insn(buf: bytes, pos: int):
     elif mod == 2:
         disp_len = 4
 
+    if pos + cur + disp_len > len(buf):
+        return None
     disp_bytes = bytes(buf[pos + cur : pos + cur + disp_len])
     total_len = cur + disp_len
 
-    new_rex = 0x40
-    if rex & 1:
-        new_rex |= 0x01
-    if rex & 2:
-        new_rex |= 0x02
-    new_modrm = (mod << 6) | (6 << 3) | (modrm & 7)
+    new_rex = 0x48 | (rex & 0x03)  # REX.W=1, REX.R=0 (rax), keep X/B
+    new_modrm = (mod << 6) | (modrm & 7)  # reg=0 (rax)
 
-    # Adjust [rsp + disp] / [rsp] by +8 because `call` pushed return address
+    # Adjust [rsp + disp] / [rsp] by +8 (dst==rax) or +16 (dst!=rax, after push rax)
     if has_sib and ((sib & 7) | ((rex & 1) << 3)) == 4:
         if mod == 0:
-            new_modrm = (1 << 6) | (6 << 3) | 4
-            disp_bytes = b"\x08"
+            new_modrm = (1 << 6) | 4
+            disp_bytes = struct.pack("b", stack_adj)
         elif mod == 1:
-            d = struct.unpack("b", disp_bytes)[0] + 8
+            d = struct.unpack("b", disp_bytes)[0] + stack_adj
             if -128 <= d <= 127:
                 disp_bytes = struct.pack("b", d)
             else:
-                new_modrm = (2 << 6) | (6 << 3) | 4
+                new_modrm = (2 << 6) | 4
                 disp_bytes = struct.pack("<i", d)
         elif mod == 2:
-            d = struct.unpack("<i", disp_bytes)[0] + 8
+            d = struct.unpack("<i", disp_bytes)[0] + stack_adj
             disp_bytes = struct.pack("<i", d)
 
-    push_src = bytearray()
-    if new_rex != 0x40:
-        push_src.append(new_rex)
-    push_src.append(0xFF)
-    push_src.append(new_modrm)
+    load_src = bytearray([new_rex, 0x8B, new_modrm])  # mov rax, [mem]
     if has_sib:
-        push_src.append(sib)
-    push_src.extend(disp_bytes)
-    return (total_len, bytes(push_src), pop_dst)
+        load_src.append(sib)
+    load_src.extend(disp_bytes)
+    return (total_len, bytes(load_src), store_dst)
 
 
 def scan_ring0_popcnt64(pe: PEImage) -> list[tuple[int, int, int, tuple[bytes, bytes]]]:
@@ -1305,12 +1311,23 @@ def _repeat_rows() -> bytes:
     return bytes(rows)
 
 
+def _emit_movdq_gpr_xmm(dst_gpr: int, src_xmm: int, is_q: bool) -> bytes:
+    """Encode SSE2 `movd dst_gpr32, src_xmm` or `movq dst_gpr64, src_xmm`."""
+    b = bytearray([0x66])
+    rex = (8 if is_q else 0) | (4 if src_xmm >= 8 else 0) | (1 if dst_gpr >= 8 else 0)
+    if rex:
+        b.append(0x40 | rex)
+    b.extend([0x0F, 0x7E, 0xC0 | ((src_xmm & 7) << 3) | (dst_gpr & 7)])
+    return bytes(b)
+
+
 def _emit_repeat_pshufb(
     info: dict[str, Any], x: int, table_rva: int, rows_rva: int, cur_rva: int
 ) -> bytes:
-    """If the selector address is inside the table, repeat bytes and return; else fall through.
+    """If the selector address is a 16-byte-aligned row inside the table, repeat bytes and
+    return; else fall through.
 
-    Uses NOT/LEA/JRCXZ instead of arithmetic so RFLAGS are never modified.
+    Uses NOT/LEA/MOVZX/JRCXZ instead of arithmetic so RFLAGS are never modified.
     """
     t, c = _pick_xmm(x), _pick_xmm(x, _pick_xmm(x))
     b = bytearray(b"\x51\x52")  # push rcx; push rdx
@@ -1319,13 +1336,22 @@ def _emit_repeat_pshufb(
     b.extend(bytes([0x48 | (info["rex"] & 3), 0x8D]) + tail)  # lea rcx, [selector]
     b.extend(b"\x48\x8d\x15")  # lea rdx, [rip+table]
     b.extend(struct.pack("<i", table_rva - (cur_rva + len(b) + 4)))
-    b.extend(b"\x48\xf7\xd2\x48\x8d\x54\x11\x01")  # rdx = rcx - rdx (16*n)
+    b.extend(b"\x48\xf7\xd2\x48\x8d\x54\x11\x01")  # rdx = rcx - rdx (byte offset)
     b.extend(b"\x0f\xb6\xca")  # movzx ecx, dl
-    b.extend(b"\x48\xf7\xd1\x48\x8d\x4c\x0a\x01")  # rcx = rdx - rcx (0 if in table)
-    b.extend(b"\xe3\x07")  # jrcxz match
-    b.extend(b"\x5a\x59\xe9")  # pop rdx; pop rcx; jmp fallback
+    b.extend(b"\x48\xf7\xd1\x48\x8d\x4c\x0a\x01")  # rcx = rdx - (rdx & 0xFF)
+    b.extend(b"\xe3\x07")  # jrcxz chk_align (0 <= rdx <= 255)
+    fail_pos = len(b)
+    b.extend(b"\x5a\x59\xe9")  # fail: pop rdx; pop rcx; jmp fallback
     jmp_end = len(b) + 4
     b.extend(b"\x00" * 4)
+    # chk_align: verify (rdx & 0x0F) == 0 so misaligned offsets fall back safely
+    b.extend(b"\x8d\x0c\x12")  # lea ecx, [rdx + rdx]  (2*rdx)
+    b.extend(b"\x8d\x0c\xcd\x00\x00\x00\x00")  # lea ecx, [rcx*8 + 0]  (16*rdx)
+    b.extend(b"\x0f\xb6\xc9")  # movzx ecx, cl  (0 iff (rdx & 0x0F) == 0)
+    b.extend(b"\xe3\x02")  # jrcxz match
+    back_rel = fail_pos - (len(b) + 2)
+    assert -128 <= back_rel < 0
+    b.extend(bytes([0xEB, back_rel & 0xFF]))  # jmp short fail
 
     def load(op: bytes, reg: int, disp: int) -> bytes:
         return op + bytes([0x44 | (reg << 3), 0x51, disp])  # reg, [rcx+rdx*2+disp]
@@ -1555,70 +1581,60 @@ def patch_ssse3_sse41(
                 th.extend(b"\x48\x8d\x64\x24\x30\xc3")  # lea rsp, [rsp+0x30]; ret
                 counts["PSHUFB" if op == 0x00 else "PMADDUBSW"] += 1
 
-            elif info["is_3a"] and op == 0x0F:  # PALIGNR dst, src, imm8
+            elif info["is_3a"] and op == 0x0F:  # PALIGNR dst, src, imm8 (register SSE2)
                 site_mask = MISSING_SSSE3
                 imm = info["imm8"]
-                th.extend(b"\x48\x8d\x64\x24\xd0")  # lea rsp, [rsp-0x30]
-                th.extend(_emit_movdqu_store_rsp(dst_xmm, 16))
-                if is_reg:
-                    th.extend(_emit_movdqu_store_rsp(rm_reg, 0))
-                else:
-                    th.extend(
-                        _emit_movdqu_load_from_mem(
-                            dst_xmm, info, site_rva, th_rva + len(th), 56
-                        )
-                    )
-                    th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
-                if imm >= 32:
-                    if dst_xmm >= 8:
-                        th.extend(
-                            [
-                                0x66,
-                                0x45,
-                                0x0F,
-                                0xEF,
-                                0xC0 | ((dst_xmm & 7) << 3) | (dst_xmm & 7),
-                            ]
-                        )
+                if imm == 0:
+                    if is_reg:
+                        if dst_xmm != rm_reg:
+                            th.extend(_emit_sse2(0x6F, dst_xmm, rm_reg))  # movdqa dst, src
                     else:
                         th.extend(
-                            [0x66, 0x0F, 0xEF, 0xC0 | (dst_xmm << 3) | dst_xmm]
+                            _emit_movdqu_load_from_mem(
+                                dst_xmm, info, site_rva, th_rva + len(th), 8
+                            )
                         )
+                elif imm < 16:
+                    t = _pick_xmm(dst_xmm, rm_reg) if is_reg else _pick_xmm(dst_xmm)
+                    th.extend(b"\x48\x8d\x64\x24\xf0")  # lea rsp, [rsp-0x10]
+                    th.extend(_emit_movdqu_store_rsp(t, 0))
+                    if is_reg:
+                        th.extend(_emit_sse2(0x6F, t, rm_reg))  # movdqa t, src
+                    else:
+                        th.extend(
+                            _emit_movdqu_load_from_mem(
+                                t, info, site_rva, th_rva + len(th), 24
+                            )
+                        )
+                    th.extend(_emit_sse2(0x73, 3, t, imm))  # psrldq t, imm
+                    th.extend(_emit_sse2(0x73, 7, dst_xmm, 16 - imm))  # pslldq dst, 16-imm
+                    th.extend(_emit_sse2(0xEB, dst_xmm, t))  # por dst, t
+                    th.extend(_emit_movdqu_load_rsp(t, 0))
+                    th.extend(b"\x48\x8d\x64\x24\x10")  # lea rsp, [rsp+0x10]
+                elif imm == 16:
+                    pass  # dst unchanged
+                elif imm < 32:
+                    th.extend(_emit_sse2(0x73, 3, dst_xmm, imm - 16))  # psrldq dst, imm-16
                 else:
-                    if imm > 16:
-                        if dst_xmm >= 8:
-                            th.extend(
-                                [
-                                    0x66,
-                                    0x45,
-                                    0x0F,
-                                    0xEF,
-                                    0xC0 | ((dst_xmm & 7) << 3) | (dst_xmm & 7),
-                                ]
-                            )
-                        else:
-                            th.extend(
-                                [0x66, 0x0F, 0xEF, 0xC0 | (dst_xmm << 3) | dst_xmm]
-                            )
-                        th.extend(_emit_movdqu_store_rsp(dst_xmm, 32))
-                    th.extend(_emit_movdqu_load_rsp(dst_xmm, imm))
-                th.extend(b"\x48\x8d\x64\x24\x30\xc3")  # lea rsp, [rsp+0x30]; ret
+                    th.extend(_emit_sse2(0xEF, dst_xmm, dst_xmm))  # pxor dst, dst
+                th.append(0xC3)
                 counts["PALIGNR"] += 1
 
             elif not info["is_3a"] and op == 0x10:  # PBLENDVB dst, src, xmm0
                 site_mask = MISSING_SSE41
                 src = rm_reg if is_reg else _pick_xmm(0, dst_xmm)
-                t = _pick_xmm(0, dst_xmm, src)
-                th.extend(b"\x48\x8d\x64\x24\xe0")  # lea rsp, [rsp-0x20]
-                th.extend(_emit_movdqu_store_rsp(t, 0))
-                if not is_reg:
-                    th.extend(_emit_movdqu_store_rsp(src, 16))
-                    th.extend(
-                        _emit_movdqu_load_from_mem(
-                            src, info, site_rva, th_rva + len(th), 40
+                if not is_reg or src != dst_xmm:
+                    t = _pick_xmm(0, dst_xmm, src)
+                    frame_sz = 0x10 if is_reg else 0x20
+                    th.extend(bytes([0x48, 0x8D, 0x64, 0x24, (-frame_sz) & 0xFF]))
+                    th.extend(_emit_movdqu_store_rsp(t, 0))
+                    if not is_reg:
+                        th.extend(_emit_movdqu_store_rsp(src, 16))
+                        th.extend(
+                            _emit_movdqu_load_from_mem(
+                                src, info, site_rva, th_rva + len(th), frame_sz + 8
+                            )
                         )
-                    )
-                if src != dst_xmm:
                     # t = sign(mask); dst = src ^ (~t & (dst ^ src))
                     th.extend(_emit_sse2(0xEF, t, t))  # pxor t, t
                     th.extend(_emit_sse2(0x64, t, 0))  # pcmpgtb t, xmm0
@@ -1626,15 +1642,18 @@ def patch_ssse3_sse41(
                     th.extend(_emit_sse2(0xDF, t, dst_xmm))  # pandn t, dst
                     th.extend(_emit_sse2(0x6F, dst_xmm, src))  # movdqa dst, src
                     th.extend(_emit_sse2(0xEF, dst_xmm, t))  # pxor dst, t
-                if not is_reg:
-                    th.extend(_emit_movdqu_load_rsp(src, 16))
-                th.extend(_emit_movdqu_load_rsp(t, 0))
-                th.extend(b"\x48\x8d\x64\x24\x20\xc3")  # lea rsp, [rsp+0x20]; ret
+                    if not is_reg:
+                        th.extend(_emit_movdqu_load_rsp(src, 16))
+                    th.extend(_emit_movdqu_load_rsp(t, 0))
+                    th.extend(bytes([0x48, 0x8D, 0x64, 0x24, frame_sz]))
+                th.append(0xC3)
                 counts["PBLENDVB"] += 1
 
             elif not info["is_3a"] and op == 0x17 and is_reg and rm_reg == dst_xmm:
-                # PTEST x, x: ZF = (x == 0), CF = 1. PF is not cleared when ZF is set;
-                # nothing tests PF after PTEST because the real one always clears it.
+                # PTEST x, x: ZF = (x == 0), CF = 1, OF = SF = 0.
+                # `xor eax, 0xFFFF` leaves PF set on even-parity masks (zero and ~50% of
+                # non-zero values) and AF architecturally undefined; real PTEST always
+                # clears PF=AF=0 so compiler/kernel code only ever tests ZF and CF.
                 site_mask = MISSING_SSE41
                 t = _pick_xmm(dst_xmm)
                 th.append(0x50)  # push rax
@@ -1674,14 +1693,20 @@ def patch_ssse3_sse41(
                 is_q = bool(rex & 8)
                 src_xmm = dst_xmm
                 dst_gpr = rm_reg
-                off_b = ((info["imm8"] & 1) * 8) if is_q else ((info["imm8"] & 3) * 4)
-                th.extend(b"\x48\x8d\x64\x24\xf0")  # lea rsp, [rsp-0x10]
-                th.extend(_emit_movdqu_store_rsp(src_xmm, 0))
-                rex_mv = (0x48 if is_q else 0x40) | (4 if dst_gpr >= 8 else 0)
-                if rex_mv != 0x40:
-                    th.append(rex_mv)
-                th.extend([0x8B, 0x44 | ((dst_gpr & 7) << 3), 0x24, off_b])
-                th.extend(b"\x48\x8d\x64\x24\x10\xc3")  # lea rsp, [rsp+0x10]; ret
+                lane = (info["imm8"] & 1) if is_q else (info["imm8"] & 3)
+                if lane == 0:
+                    th.extend(_emit_movdq_gpr_xmm(dst_gpr, src_xmm, is_q))
+                else:
+                    t = _pick_xmm(src_xmm)
+                    shuf = 0xEE if is_q else lane
+                    th.extend(
+                        _with_saved_xmm(
+                            t,
+                            _emit_sse2(0x70, t, src_xmm, shuf)  # pshufd t, src, shuf
+                            + _emit_movdq_gpr_xmm(dst_gpr, t, is_q),
+                        )
+                    )
+                th.append(0xC3)
                 counts["PEXTRD"] += 1
 
             elif info["is_3a"] and op == 0x20 and is_reg:  # PINSRB xmm, r32, imm8
@@ -1901,14 +1926,26 @@ def patch_24h2_26h2_kernel(
                 unique_thunks[key] = 0
         pc_blob = bytearray(POPCNT_CORE_BIN)
         for key in list(unique_thunks.keys()):
-            push_src, pop_dst = key
+            load_src, store_dst = key
+            if not store_dst and not load_src:
+                # `popcnt rax, rax`: call popcnt_core directly (zero thunk)
+                unique_thunks[key] = 0
+                continue
             th_off = len(pc_blob)
             unique_thunks[key] = th_off
-            pc_blob.extend(push_src)
-            call_rel = 0 - (len(pc_blob) + 5)
-            pc_blob.extend(b"\xE8" + struct.pack("<i", call_rel))
-            pc_blob.extend(pop_dst)
-            pc_blob.append(0xC3)
+            if not store_dst:
+                # `popcnt rax, src`: load into rax and tail-jump to popcnt_core
+                pc_blob.extend(load_src)
+                jmp_rel = 0 - (len(pc_blob) + 5)
+                pc_blob.extend(b"\xE9" + struct.pack("<i", jmp_rel))
+            else:
+                # `popcnt dst, src` (dst != rax): save rax, pass in rax, move result out
+                pc_blob.append(0x50)  # push rax
+                pc_blob.extend(load_src)
+                call_rel = 0 - (len(pc_blob) + 5)
+                pc_blob.extend(b"\xE8" + struct.pack("<i", call_rel))
+                pc_blob.extend(store_dst)
+                pc_blob.extend(b"\x58\xC3")  # pop rax; ret
 
         pc_rva, pc_off, pc_sec = pe.find_or_alloc_exec_cave(
             len(pc_blob), ["PAGELK", "KVASCODE", ".text", "fothk"]

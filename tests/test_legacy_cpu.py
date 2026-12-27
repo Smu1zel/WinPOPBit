@@ -414,7 +414,9 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
             self.assertLessEqual(
                 set(mnems),
                 {"lea", "movdqu", "mov", "call", "ret"}
-                | {"pxor", "pcmpgtb", "pandn", "movdqa"},  # inline SSE2 PBLENDVB
+                | {"pxor", "pcmpgtb", "pandn", "movdqa"}  # inline SSE2 PBLENDVB
+                | {"psrldq", "pslldq", "por"}  # inline SSE2 PALIGNR
+                | {"pshufd", "movd", "movq"},  # inline SSE2 PEXTRD/Q
                 f"site 0x{rva:X}",
             )
 
@@ -450,7 +452,17 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                 lambda _m, d, s: bytes(0 if x & 0x80 else d[x & 15] for x in s),
             ),
             "pmaddubsw": ("660f3804ca", pmaddubsw),
-            "palignr": ("660f3a0fca05", lambda _m, d, s: (s + d)[5:21]),
+            "palignr imm=0": ("660f3a0fca00", lambda _m, d, s: (s + d)[0:16]),
+            "palignr imm=0 m128": ("660f3a0f492000", lambda _m, d, s: (s + d)[0:16]),
+            "palignr imm=5": ("660f3a0fca05", lambda _m, d, s: (s + d)[5:21]),
+            "palignr imm=5 alias": ("660f3a0fc905", lambda _m, d, _s: (d + d)[5:21]),
+            "palignr imm=5 m128": ("660f3a0f492005", lambda _m, d, s: (s + d)[5:21]),
+            "palignr imm=16": ("660f3a0fca10", lambda _m, d, _s: d),
+            "palignr imm=20": (
+                "660f3a0fca14",
+                lambda _m, d, s: (s + d + bytes(16))[20:36],
+            ),
+            "palignr imm=32": ("660f3a0fca20", lambda _m, _d, _s: bytes(16)),
             "pblendvb": (
                 "660f3810ca",
                 lambda m, d, s: bytes(b if k & 0x80 else a for k, a, b in zip(m, d, s)),
@@ -529,7 +541,8 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                         cf = not any(~a & b for a, b in zip(dst, src))
                         self.assertEqual(after & flag_mask, zf << 6 | cf)
                     elif name == "ptest xmm1, xmm1":
-                        # PF (0x04) is documented as unreliable for this form
+                        # PF (0x04) is set on even-parity masks (~50% of inputs) and AF (0x10)
+                        # is architecturally undefined by xor; ZF, CF, OF, SF are exact.
                         self.assertEqual(after & 0x8C1, (not any(dst)) << 6 | 1)
                     else:
                         self.assertEqual(after & flag_mask, before & flag_mask)
@@ -679,6 +692,256 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                 after = struct.unpack_from("<Q", buf.raw, 0x30)[0]
                 self.assertEqual(after & 0x8D5, 0x95)  # CF, PF, AF, SF
 
+        # Misaligned offsets inside [table, table+255] must reject the fast path and fall back
+        for byte_off in (1, 8, 17, 24, 248):
+            sel = rdata[byte_off : byte_off + 16]
+            for _ in range(10):
+                dst = rng.randbytes(16)
+                # addr = (mem + byte_off) + 0*8 + 0x2000 = mem + 0x2000 + byte_off
+                ctypes.memmove(
+                    buf, dst + bytes(16) + struct.pack("<QQ", mem + byte_off, 0), 48
+                )
+                run(ctypes.addressof(buf))
+                want = bytes(0 if x & 0x80 else dst[x & 15] for x in sel)
+                self.assertEqual(
+                    buf.raw[0x10:0x20], want, f"misaligned offset {byte_off}"
+                )
+                after = struct.unpack_from("<Q", buf.raw, 0x30)[0]
+                self.assertEqual(after & 0x8D5, 0x95)
+
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and platform.machine() == "AMD64"
+        and sys.maxsize > 2**32,
+        "executes x86-64 machine code",
+    )
+    def test_pextrd_pextrq_thunks_execute_correctly(self):
+        """Register-only SSE2 PEXTRD/PEXTRQ thunks must match hardware and preserve RFLAGS."""
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        sse_cores = parse_byte_block(rule.params["sse_cores_payload"])
+        legacy_native.set_runtime_blobs(b"\x90", b"\x90", b"\x90", sse_cores, b"\x90")
+
+        # rcx -> [xmm_in (16B), out_gpr (8B), rflags_after (8B)]
+        # Pre-fill rdx/r8 with 0xAAAAAAAAAAAAAAAA to verify 32-bit zero-extension on PEXTRD
+        cases = [
+            # pextrd edx, xmm1, lane (66 0F 3A 16 CA <lane>)
+            ("pextrd lane 0", "660f3a16ca00", False, 0, False),
+            ("pextrd lane 1", "660f3a16ca01", False, 1, False),
+            ("pextrd lane 2", "660f3a16ca02", False, 2, False),
+            ("pextrd lane 3", "660f3a16ca03", False, 3, False),
+            # pextrd r8d, xmm9, 3 (66 45 0F 3A 16 C8 03)
+            ("pextrd high regs", "66450f3a16c803", False, 3, True),
+            # pextrq rdx, xmm1, lane (66 48 0F 3A 16 CA <lane>)
+            ("pextrq lane 0", "66480f3a16ca00", True, 0, False),
+            ("pextrq lane 1", "66480f3a16ca01", True, 1, False),
+            # pextrq r8, xmm9, 1 (66 4D 0F 3A 16 C8 01)
+            ("pextrq high regs", "664d0f3a16c801", True, 1, True),
+        ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+        rng = random.Random(4)
+
+        for name, insn_hex, is_q, lane, high_regs in cases:
+            with self.subTest(name):
+                if high_regs:
+                    # movdqu xmm9, [rcx]; mov r8, -1; xor eax, eax; cmp eax, 1; <insn>;
+                    # pushfq; pop rax; mov [rcx+0x18], rax; mov [rcx+0x10], r8; ret
+                    head = bytes.fromhex(
+                        "f3440f6f0949c7c0ffffffff33c083f801"
+                    )
+                    tail = bytes.fromhex("9c58488941184c894110c3")
+                else:
+                    head = bytes.fromhex(
+                        "f30f6f0948c7c2ffffffff33c083f801"
+                    )
+                    tail = bytes.fromhex("9c584889411848895110c3")
+                text = head + bytes.fromhex(insn_hex) + tail
+                pe = legacy_native.PEImage(_make_x64_pe(text, text_vsize=len(text)))
+                legacy_native.patch_ssse3_sse41(pe, False, True)
+                self.assertEqual(pe.data[pe.rva_to_off(0x1000 + len(head))], 0xE8)
+
+                mem = k32.VirtualAlloc(None, 0x10000, 0x3000, 0x40)
+                self.assertTrue(mem)
+                self.addCleanup(k32.VirtualFree, mem, 0, 0x8000)
+                for s in pe.sections:
+                    raw = bytes(pe.data[s["roff"] : s["roff"] + s["rsz"]])
+                    ctypes.memmove(mem + s["rva"], raw, len(raw))
+                run = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(mem + 0x1000)
+
+                buf = ctypes.create_string_buffer(0x20)
+                for _ in range(40):
+                    vec = rng.randbytes(16)
+                    ctypes.memmove(buf, vec, 16)
+                    run(ctypes.addressof(buf))
+                    got, rflags = struct.unpack_from("<QQ", buf.raw, 0x10)
+                    want = (
+                        struct.unpack_from("<Q", vec, lane * 8)[0]
+                        if is_q
+                        else struct.unpack_from("<I", vec, lane * 4)[0]
+                    )
+                    self.assertEqual(got, want)
+                    self.assertEqual(rflags & 0x8D5, 0x95)  # CF, PF, AF, SF
+
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and platform.machine() == "AMD64"
+        and sys.maxsize > 2**32,
+        "executes x86-64 machine code",
+    )
+    def test_popcnt_reg_thunks_execute_correctly(self):
+        """Register-passed POPCNT thunks must match bit_count, flags, and preserve other GPRs."""
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        shim = parse_byte_block(rule.params["shim_payload"])
+        ud24 = parse_byte_block(rule.params["ud24_payload"])
+        popcnt_core = parse_byte_block(rule.params["popcnt_core_payload"])
+        sse_cores = parse_byte_block(rule.params["sse_cores_payload"])
+        ud_sse_ext = parse_byte_block(rule.params["ud_sse_ext_payload"])
+        legacy_native.set_runtime_blobs(shim, ud24, popcnt_core, sse_cores, ud_sse_ext)
+
+        # Wrapper ABI: void run(uint64_t *io)
+        # io[0] = input x; io[1] = output count; io[2] = output RFLAGS; io[3] = preserved canary
+        cases = [
+            # popcnt rax, rax (direct call to popcnt_core)
+            (
+                "popcnt rax, rax",
+                "488b01",  # mov rax, [rcx]
+                "f3480fb8c0",  # popcnt rax, rax
+                "9c5a488941084889511048c7411877777777c3",
+            ),
+            # popcnt rax, rdx (tail-jump thunk)
+            (
+                "popcnt rax, rdx",
+                "488b1148b84433221100000000",  # mov rdx, [rcx]; mov rax, canary
+                "f3480fb8c2",  # popcnt rax, rdx
+                "9c4158488941084c89411048895118c3",  # check rdx unchanged -> io[3] == x
+            ),
+            # popcnt rdx, r8 (dst!=rax, src!=rax; verify rax canary preserved)
+            (
+                "popcnt rdx, r8",
+                "4c8b0148b8efcdab8967452301",  # mov r8, [rcx]; mov rax, canary
+                "f3490fb8d0",  # popcnt rdx, r8
+                "9c4159488951084c89491048894118c3",
+            ),
+            # popcnt r11, rax (src==rax, dst!=rax; verify rax preserved!)
+            (
+                "popcnt r11, rax",
+                "488b01",  # mov rax, [rcx]
+                "f34c0fb8d8",  # popcnt r11, rax
+                "9c5a4c8959084889511048894118c3",
+            ),
+            # popcnt r9, r9 (dst==src, high reg; verify rax preserved)
+            (
+                "popcnt r9, r9",
+                "4c8b0948b8efcdab8967452301",  # mov r9, [rcx]; mov rax, canary
+                "f34d0fb8c9",  # popcnt r9, r9
+                "9c5a4c8949084889511048894118c3",
+            ),
+            # popcnt rax, [rsp+0x10] (dst==rax, RSP-relative mem operand)
+            (
+                "popcnt rax, [rsp+0x10]",
+                "4883ec20488b014889442410",  # sub rsp,0x20; mov rax,[rcx]; mov [rsp+0x10],rax
+                "f3480fb8442410",  # popcnt rax, [rsp+0x10]
+                "9c5a4883c420488941084889511048c7411877777777c3",
+            ),
+            # popcnt rdx, [rsp+0x10] (dst!=rax, RSP-relative mem operand; rax canary preserved)
+            (
+                "popcnt rdx, [rsp+0x10]",
+                "4883ec20488b01488944241048b8efcdab8967452301",
+                "f3480fb8542410",  # popcnt rdx, [rsp+0x10]
+                "9c41584883c420488951084c89411048894118c3",
+            ),
+            # popcnt rdx, [rcx] (general mem operand; rax canary preserved)
+            (
+                "popcnt rdx, [rcx]",
+                "48b8efcdab8967452301",  # mov rax, canary
+                "f3480fb811",  # popcnt rdx, [rcx]
+                "9c4158488951084c89411048894118c3",
+            ),
+        ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+        rng = random.Random(5)
+        vals = [0, 1, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x5555555555555555]
+        vals += [rng.getrandbits(64) for _ in range(50)]
+
+        for name, head_hex, insn_hex, tail_hex in cases:
+            with self.subTest(name):
+                head = bytes.fromhex(head_hex)
+                site = bytes.fromhex(insn_hex)
+                tail = bytes.fromhex(tail_hex)
+                # Append a dummy KiInvalidOpcodeFault prologue at 0x1080
+                code = (head + site + tail).ljust(0x80, b"\x90") + bytes.fromhex(
+                    "4883ec0855c3"
+                )
+                pe = legacy_native.PEImage(
+                    _make_x64_pe(
+                        code,
+                        text_vsize=len(code),
+                        extra_sections=[(b".data", b"\x00" * 0x100, 0xC0000040)],
+                    )
+                )
+                pop_sites = legacy_native.scan_ring0_popcnt64(pe)
+                self.assertEqual(len(pop_sites), 1)
+                legacy_native.patch_24h2_26h2_kernel(
+                    pe,
+                    pop_sites,
+                    timer_mode="none",
+                    ud_rva_override=0x1080,
+                    cfg={
+                        "cx16": False,
+                        "lahf": False,
+                        "prefetchw": False,
+                        "popcnt": True,
+                        "ssse3": False,
+                        "sse41": False,
+                    },
+                )
+                self.assertEqual(pe.data[pe.rva_to_off(0x1000 + len(head))], 0xE8)
+
+                mem = k32.VirtualAlloc(None, 0x10000, 0x3000, 0x40)
+                self.assertTrue(mem)
+                self.addCleanup(k32.VirtualFree, mem, 0, 0x8000)
+                for s in pe.sections:
+                    raw = bytes(pe.data[s["roff"] : s["roff"] + s["rsz"]])
+                    ctypes.memmove(mem + s["rva"], raw, len(raw))
+                run = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(mem + 0x1000)
+
+                buf = (ctypes.c_uint64 * 4)()
+                for x in vals:
+                    buf[0], buf[1], buf[2], buf[3] = x, 0, 0, 0
+                    run(ctypes.addressof(buf))
+                    self.assertEqual(buf[1], x.bit_count())
+                    # Check ZF=(x==0), CF=0, OF=0, SF=0 (mask 0x8C1)
+                    self.assertEqual(buf[2] & 0x8C1, (1 if x == 0 else 0) << 6)
+                    if name in ("popcnt rax, rdx", "popcnt r11, rax"):
+                        self.assertEqual(buf[3], x)
+                    elif name in ("popcnt rax, rax", "popcnt rax, [rsp+0x10]"):
+                        self.assertEqual(buf[3], 0x77777777)
+                    else:
+                        self.assertEqual(buf[3], 0x0123456789ABCDEF)
+
     def test_cx16_user_pte_guard_wires_mi_get_pte_address(self):
         """Regression test for 0x0A (IRQL=0xFF) user-mode CX16 transition PTE guard."""
         spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
@@ -763,6 +1026,170 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
             if name in ("cx16_tramp", "ud24"):
                 self.assertIn("0x66", text, f"{name} missing 0x66 LAHF prefix check")
                 self.assertIn("0x67", text, f"{name} missing 0x67 LAHF prefix check")
+
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and platform.machine() == "AMD64"
+        and sys.maxsize > 2**32,
+        "executes x86-64 machine code",
+    )
+    def test_ud_sse_ext_crc32_lut_and_xmm_dispatch(self):
+        """Execute real ud_sse_ext_payload for all CRC32 widths (no-XMM fast path) and PSHUFB."""
+        from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        raw_ext = bytearray(parse_byte_block(rule.params["ud_sse_ext_payload"]))
+        self.assertEqual(raw_ext.count(b"\x88\x77\x66\x55"), 1)
+
+        # Make a Ring 3 testable copy: replace `cli` (FA) -> `nop` and `iretq` (48 CF) -> `ret; nop`.
+        # Stop disassembling at the fallback sentinel so the trailing CRC32C table is untouched.
+        fb_off = raw_ext.find(b"\x88\x77\x66\x55") + 4
+        md = Cs(CS_ARCH_X86, CS_MODE_64)
+        iret_count = 0
+        for insn in md.disasm(bytes(raw_ext[:fb_off]), 0):
+            if insn.mnemonic == "cli":
+                raw_ext[insn.address] = 0x90
+            elif insn.mnemonic == "iretq":
+                self.assertEqual(insn.size, 2)
+                raw_ext[insn.address : insn.address + 2] = b"\xc3\x90"
+                iret_count += 1
+        self.assertEqual(iret_count, 1)
+
+        def crc32c_ref(crc: int, data: bytes) -> int:
+            crc &= 0xFFFFFFFF
+            for b in data:
+                crc ^= b
+                for _ in range(8):
+                    crc = (crc >> 1) ^ (0x82F63B78 if (crc & 1) else 0)
+            return crc
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+
+        mem = k32.VirtualAlloc(None, 0x10000, 0x3000, 0x40)
+        self.assertTrue(mem)
+        self.addCleanup(k32.VirtualFree, mem, 0, 0x8000)
+
+        # Layout in mem:
+        #   +0x0000: ud_ext_entry (raw_ext)
+        #   +0x4000: driver wrapper: void run(void *io, void *insn_buf)
+        #   +0x5000: test instruction bytes + landing_pad
+        ext_addr = mem
+        drv_addr = mem + 0x4000
+        insn_addr = mem + 0x5000
+        ctypes.memmove(ext_addr, bytes(raw_ext), len(raw_ext))
+
+        # Driver wrapper (Win64 ABI: rcx=io, rdx=insn_buf):
+        # Saves callee-saved GPRs, builds synthetic Ring 0 IRET frame (CS=0x10, RF=1, IF=0),
+        # loads rax/rdx/rsi/r8/r9/xmm1/xmm2 from io, and jumps to ud_ext_entry.
+        drv = bytearray.fromhex(
+            "535557564154415541564157"  # push rbx,rbp,rdi,rsi,r12..r15
+            "4989cf"  # mov r15, rcx
+            "4883ec28"  # sub rsp, 0x28
+            "48891424"  # mov [rsp+0x00], rdx (FRAME_RIP)
+            "48c744240810000000"  # mov qword ptr [rsp+0x08], 0x10 (Ring 0 CS)
+            "48c744241002000100"  # mov qword ptr [rsp+0x10], 0x10002 (RF=1, IF=0)
+            "4889642418"  # mov [rsp+0x18], rsp (FRAME_RSP)
+            "48c744242018000000"  # mov qword ptr [rsp+0x20], 0x18 (SS)
+            "f3410f6f4f30"  # movdqu xmm1, [r15+0x30]
+            "f3410f6f5740"  # movdqu xmm2, [r15+0x40]
+            "498b07"  # mov rax, [r15+0x00]
+            "498b5708"  # mov rdx, [r15+0x08]
+            "498b7710"  # mov rsi, [r15+0x10]
+            "4d8b4718"  # mov r8,  [r15+0x18]
+            "4d8b4f20"  # mov r9,  [r15+0x20]
+        )
+        drv.extend(b"\xe9" + struct.pack("<i", ext_addr - (drv_addr + len(drv) + 5)))
+        ctypes.memmove(drv_addr, bytes(drv), len(drv))
+
+        # Landing pad placed right after each test instruction (where `ret` lands):
+        landing = bytes.fromhex(
+            "498907"  # mov [r15+0x00], rax
+            "4d894718"  # mov [r15+0x18], r8
+            "488b4c2408"  # mov rcx, [rsp+0x08] (FRAME_RFLAGS)
+            "49894f28"  # mov [r15+0x28], rcx
+            "f3410f7f4f30"  # movdqu [r15+0x30], xmm1
+            "4883c420"  # add rsp, 0x20
+            "415f415e415d415c5e5f5d5bc3"  # pop r15..r12,rsi,rdi,rbp,rbx; ret
+        )
+
+        run = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(drv_addr)
+        io = ctypes.create_string_buffer(0x50)
+        mem_src = ctypes.create_string_buffer(16)
+        rng = random.Random(6)
+
+        crc_cases = [
+            ("crc32 eax, dl (r8)", "f20f38f0c2", 1, "dl", False),
+            ("crc32 eax, dh (high-byte)", "f20f38f0c6", 1, "dh", False),
+            ("crc32 eax, sil (REX r8)", "f2400f38f0c6", 1, "sil", False),
+            ("crc32 eax, dx (r16)", "66f20f38f1c2", 2, "rdx", False),
+            ("crc32 eax, edx (r32)", "f20f38f1c2", 4, "rdx", False),
+            ("crc32 rax, rdx (r64)", "f2480f38f1c2", 8, "rdx", False),
+            ("crc32 r8, [r9] (m64 high)", "f24d0f38f101", 8, "mem", True),
+            ("crc32 eax, [r9] (m8)", "f2410f38f001", 1, "mem", False),
+            ("crc32 eax, [r9] (m16)", "66f2410f38f101", 2, "mem", False),
+            ("crc32 eax, [r9] (m32)", "f2410f38f101", 4, "mem", False),
+        ]
+
+        for name, insn_hex, width, src_kind, dst_r8 in crc_cases:
+            with self.subTest(name):
+                code = bytes.fromhex(insn_hex) + landing
+                ctypes.memmove(insn_addr, code, len(code))
+                for _ in range(30):
+                    seed = rng.getrandbits(64)  # upper 32 bits nonzero to test zero-ext
+                    val = rng.getrandbits(64)
+                    sil_val = rng.getrandbits(64)
+                    xmm1_in = rng.randbytes(16)
+                    xmm2_in = rng.randbytes(16)
+                    struct.pack_into("<Q", mem_src, 0, val)
+                    struct.pack_into(
+                        "<QQQQQQ",
+                        io,
+                        0,
+                        seed,
+                        val,
+                        sil_val,
+                        seed,
+                        ctypes.addressof(mem_src),
+                        0,
+                    )
+                    ctypes.memmove(ctypes.addressof(io) + 0x30, xmm1_in + xmm2_in, 32)
+                    run(ctypes.addressof(io), insn_addr)
+
+                    if src_kind == "dh":
+                        data_bytes = bytes([(val >> 8) & 0xFF])
+                    elif src_kind == "sil":
+                        data_bytes = bytes([sil_val & 0xFF])
+                    else:
+                        data_bytes = struct.pack("<Q", val)[:width]
+                    want = crc32c_ref(seed, data_bytes)
+                    got = struct.unpack_from("<Q", io.raw, 0x18 if dst_r8 else 0x00)[0]
+                    rflags_out = struct.unpack_from("<Q", io.raw, 0x28)[0]
+                    self.assertEqual(got, want)
+                    self.assertEqual(rflags_out, 0x0002)  # RF cleared, other flags untouched
+                    self.assertEqual(io.raw[0x30:0x40], xmm1_in)  # XMM preserved untouched
+
+        # Verify XMM path (.L_save_xmm -> .L_map_0f38 -> .L_done) still works for PSHUFB
+        with self.subTest("ud_ext pshufb xmm1, xmm2"):
+            code = bytes.fromhex("660f3800ca") + landing
+            ctypes.memmove(insn_addr, code, len(code))
+            for _ in range(30):
+                d = rng.randbytes(16)
+                s = rng.randbytes(16)
+                ctypes.memmove(ctypes.addressof(io) + 0x30, d + s, 32)
+                run(ctypes.addressof(io), insn_addr)
+                want = bytes(0 if x & 0x80 else d[x & 15] for x in s)
+                self.assertEqual(io.raw[0x30:0x40], want)
+                self.assertEqual(struct.unpack_from("<Q", io.raw, 0x28)[0], 0x0002)
 
 
 if __name__ == "__main__":
