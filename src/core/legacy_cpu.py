@@ -1406,8 +1406,8 @@ def apply_legacy_24h2_op(
         "lahf": ("lahf" in feats or "lahf_lm" in feats),
         "prefetchw": pw_mode != "none",
         "popcnt": ("popcnt" in feats or "sse4.2" in feats),
-        "ssse3": ("ssse3" in feats) and is_27h2,
-        "sse41": ("sse4.1" in feats or "sse41" in feats) and is_27h2,
+        "ssse3": "ssse3" in feats,
+        "sse41": ("sse4.1" in feats or "sse41" in feats),
     }
 
     handler = _opt_int(options, "handler_rva")

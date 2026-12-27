@@ -314,6 +314,103 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
         self.assertEqual(rt.write_count, 20)
         self.assertEqual(rt.active_mask, legacy_native.MISSING_SSE41)
 
+    def test_24h2_gates_ssse3_sites_and_ud_hook_for_k10(self):
+        """Regression test for 0x154 on Phenom II: PSHUFB in 24H2 RtlLz4Decompress."""
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+
+        # 0x1000: popcnt rax, rcx (marks image as 24H2+)
+        # 0x1010: KiInvalidOpcodeFault prologue
+        # 0x1020: pshufb xmm0, [r9+rax*8+0x367F0] (exact faulting instruction)
+        pshufb = bytes.fromhex("66410f380084c1f0670300")
+        text = (
+            bytes.fromhex("f3480fb8c1").ljust(0x10, b"\x90")
+            + bytes.fromhex("4883ec0855c3").ljust(0x10, b"\x90")
+            + pshufb
+            + b"\xc3"
+        )
+        pe_bytes = _make_x64_pe(
+            text,
+            text_vsize=len(text),
+            extra_sections=[(b".data", b"\x00" * 0x100, 0xC0000040)],
+        )
+        with PEImage(pe_bytes, fast_load=True) as img:
+            status, msg = legacy_cpu.apply_legacy_24h2_op(
+                img,
+                rule.params,
+                {
+                    "handler_rva": 0x1010,
+                    "timer": "none",
+                    "prefetchw": "none",
+                    "use_symbols": False,
+                    "runtime_cpuid": True,
+                },
+            )
+            self.assertEqual(status, "patched", msg)
+            self.assertIn("PSHUFB=1", msg)
+            self.assertIn("#UD ext", msg)
+            # Native on disk; redirected at boot only when SSSE3 is missing
+            self.assertEqual(bytes(img.data[0x420 : 0x420 + len(pshufb)]), pshufb)
+
+            def record_mask(rva: int, length: int, opcode: int) -> int:
+                tail = struct.pack("<BBI", 0, length, rva) + bytes([opcode])
+                pos = bytes(img.data).find(tail)
+                self.assertGreater(pos, 0, f"no runtime record for 0x{rva:X}")
+                return struct.unpack_from("<H", img.data, pos - 2)[0]
+
+            self.assertEqual(
+                record_mask(0x1020, len(pshufb), 0xE8), legacy_native.MISSING_SSSE3
+            )
+            hook_mask = record_mask(0x1010, 5, 0xE9)
+            for bit in (
+                legacy_native.MISSING_SSSE3,
+                legacy_native.MISSING_SSE41,
+                legacy_native.MISSING_SSE42,
+            ):
+                self.assertTrue(hook_mask & bit)
+
+    def test_sse_thunks_never_modify_rflags(self):
+        """PSHUFB/PALIGNR/PMADDUBSW/PBLENDVB/PEXTRD/PINSRB must leave RFLAGS intact."""
+        from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        sse_cores = parse_byte_block(rule.params["sse_cores_payload"])
+        legacy_native.set_runtime_blobs(b"\x90", b"\x90", b"\x90", sse_cores, b"\x90")
+
+        sites = [
+            bytes.fromhex(h)
+            for h in (
+                "660f3800c1",  # pshufb xmm0, xmm1
+                "660f3804c1",  # pmaddubsw xmm0, xmm1
+                "660f3a0fc104",  # palignr xmm0, xmm1, 4
+                "660f3810ca",  # pblendvb xmm1, xmm2, xmm0
+                "660f3a16c001",  # pextrd eax, xmm0, 1
+                "660f3a20c003",  # pinsrb xmm0, eax, 3
+            )
+        ]
+        text = b"".join(sites) + b"\xc3"
+        pe = legacy_native.PEImage(_make_x64_pe(text, text_vsize=len(text)))
+        rt = legacy_native.RuntimePatchTable()
+        legacy_native.patch_27h2_ssse3_sse41(pe, True, True, runtime_table=rt)
+        self.assertEqual(rt.write_count, len(sites))
+
+        md = Cs(CS_ARCH_X86, CS_MODE_64)
+        for _mask, rva, patch in rt._raw_writes:
+            thunk = rva + 5 + struct.unpack_from("<i", patch, 1)[0]
+            off = pe.rva_to_off(thunk)
+            mnems = []
+            for insn in md.disasm(bytes(pe.data[off : off + 0x80]), thunk):
+                mnems.append(insn.mnemonic)
+                if insn.mnemonic == "ret":
+                    break
+            self.assertEqual(mnems[-1], "ret")
+            # Cores called from thunks save/restore RFLAGS themselves (PUSHFQ/POPFQ)
+            self.assertLessEqual(
+                set(mnems), {"lea", "movdqu", "mov", "call", "ret"}, f"site 0x{rva:X}"
+            )
+
     def test_cx16_user_pte_guard_wires_mi_get_pte_address(self):
         """Regression test for 0x0A (IRQL=0xFF) user-mode CX16 transition PTE guard."""
         spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")

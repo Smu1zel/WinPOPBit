@@ -39,8 +39,8 @@
  *       uint32_t rvas[count];// each rewritten: [rva+1]=0x1F, [rva+2]&=0xC7
  *
  * Fast path: when (missing_mask & active_mask) == 0, CR0 is never touched and
- * zero bytes are written, so supported CPUs (e.g. AMD K10, Core 2, VIA, modern
- * CPUs) execute 100% native instructions with zero emulation overhead.
+ * zero bytes are written, so CPUs that have every feature in the table execute
+ * 100% native instructions with zero emulation overhead.
  *
  * External fixups:
  *   __popf_sym_table   -> patch table header (rel32 RIP-relative lea)

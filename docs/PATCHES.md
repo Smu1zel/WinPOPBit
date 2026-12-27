@@ -37,10 +37,12 @@ early Athlon 64, and Pentium 4 Prescott in one build:
       - CMPXCHG16B (`CPUID.01h:ECX[13]`)     — disabled on K10 / Core 2 / VIA
       - LAHF_LM (`CPUID.80000001h:ECX[0]`)   — disabled on K10 / Core 2 / VIA
       - POPCNT (`CPUID.01h:ECX[23]`)         — disabled on K10 / VIA
-      - SSSE3 / SSE4.1 (27H2+ auto-detected) — disabled on CPUs advertising them
+      - SSSE3 / SSE4.1 / SSE4.2 (24H2+)      — disabled on CPUs advertising them
+        (24H2+ kernels run PSHUFB etc. without a CPUID check, e.g. in
+        RtlLz4Decompress -> BugCheck 0x154 on AMD K10)
       - AMD non-SVM `rdmsr(0xC0010114)`      — disabled on K10 (has SVM) & Intel
       - #UD hook + KVA Shadow disable + CET  — disabled when no emulated feature
-        is missing (zero overhead on AMD K10 / VIA U3xxx running 24H2..26H2!)
+        is missing (AMD K10 and VIA U3xxx need the hook for SSSE3 / SSE4.x)
   * Clears mandatory flags for SSE4.2, CX16, and LAHF_LM in KiCpuFeatureTable
     and NOPs the matching 0x5D CPUID BugCheck branches in KiSetFeatureBits.
   * Independent PREFETCHW mode via `-O prefetchw=auto|force|none` (default `auto`).

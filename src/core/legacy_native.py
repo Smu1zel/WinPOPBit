@@ -2,7 +2,7 @@
 
 Handles the algorithmic passes that cannot be expressed in declarative `.popf`
 patterns alone: dynamic Ring 0 POPCNT thunks, 24H2/27H2 `#UD` handler wiring,
-runtime CPUID-gated patch table generation, dynamic 27H2 Ring 0 SSSE3/SSE4.1
+runtime CPUID-gated patch table generation, dynamic Ring 0 SSSE3/SSE4.1
 emulation, and legacy timer/8254 PIT workarounds.
 
 All base machine-code blobs are assembled from ``patches/asm/*.s`` and passed
@@ -1141,8 +1141,13 @@ def patch_27h2_ssse3_sse41(
     need_ssse3: bool,
     need_sse41: bool,
     runtime_table: RuntimePatchTable | None = None,
+    guard_leaf_0a: bool = True,
 ) -> list[str]:
-    """Dynamically patch Ring 0 SSSE3 & SSE4.1 sites + CPUID 0x0A leaf guard (27H2+)."""
+    """Dynamically patch Ring 0 SSSE3 & SSE4.1 sites (24H2+) + CPUID 0x0A leaf guard (27H2+).
+
+    The replaced instructions (except PTEST) leave RFLAGS untouched, so thunks must
+    adjust RSP with LEA, never SUB/ADD.
+    """
     notes: list[str] = []
     text = pe.get_section(".text")
     if text is None:
@@ -1210,7 +1215,7 @@ def patch_27h2_ssse3_sse41(
     #    allocate the non-paged cave, then rebuild with final cave_rva relocations.
     pagelk = pe.get_section("PAGELK")
     rva0a: int | None = None
-    if pagelk:
+    if pagelk and guard_leaf_0a:
         pk_s, pk_e = pagelk["roff"], pagelk["roff"] + min(
             pagelk["vsz"], pagelk["rsz"]
         )
@@ -1254,7 +1259,7 @@ def patch_27h2_ssse3_sse41(
 
             if not info["is_3a"] and op in (0x00, 0x04):  # PSHUFB / PMADDUBSW
                 site_mask = MISSING_SSSE3
-                th.extend(b"\x48\x83\xec\x30")
+                th.extend(b"\x48\x8d\x64\x24\xd0")  # lea rsp, [rsp-0x30]
                 th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
                 if is_reg:
                     th.extend(_emit_movdqu_store_rsp(rm_reg, 16))
@@ -1271,13 +1276,13 @@ def patch_27h2_ssse3_sse41(
                 )
                 th.extend(b"\xe8" + struct.pack("<i", core_t - (th_rva + len(th) + 5)))
                 th.extend(_emit_movdqu_load_rsp(dst_xmm, 32))
-                th.extend(b"\x48\x83\xc4\x30\xc3")
+                th.extend(b"\x48\x8d\x64\x24\x30\xc3")  # lea rsp, [rsp+0x30]; ret
                 counts["PSHUFB" if op == 0x00 else "PMADDUBSW"] += 1
 
             elif info["is_3a"] and op == 0x0F:  # PALIGNR dst, src, imm8
                 site_mask = MISSING_SSSE3
                 imm = info["imm8"]
-                th.extend(b"\x48\x83\xec\x30")
+                th.extend(b"\x48\x8d\x64\x24\xd0")  # lea rsp, [rsp-0x30]
                 th.extend(_emit_movdqu_store_rsp(dst_xmm, 16))
                 if is_reg:
                     th.extend(_emit_movdqu_store_rsp(rm_reg, 0))
@@ -1321,12 +1326,12 @@ def patch_27h2_ssse3_sse41(
                             )
                         th.extend(_emit_movdqu_store_rsp(dst_xmm, 32))
                     th.extend(_emit_movdqu_load_rsp(dst_xmm, imm))
-                th.extend(b"\x48\x83\xc4\x30\xc3")
+                th.extend(b"\x48\x8d\x64\x24\x30\xc3")  # lea rsp, [rsp+0x30]; ret
                 counts["PALIGNR"] += 1
 
             elif not info["is_3a"] and op == 0x10:  # PBLENDVB dst, src, xmm0
                 site_mask = MISSING_SSE41
-                th.extend(b"\x48\x83\xec\x30")
+                th.extend(b"\x48\x8d\x64\x24\xd0")  # lea rsp, [rsp-0x30]
                 th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
                 if is_reg:
                     th.extend(_emit_movdqu_store_rsp(rm_reg, 16))
@@ -1341,7 +1346,7 @@ def patch_27h2_ssse3_sse41(
                 core_t = core_base + SSE_CORE_OFFS["core_pblendvb"]
                 th.extend(b"\xe8" + struct.pack("<i", core_t - (th_rva + len(th) + 5)))
                 th.extend(_emit_movdqu_load_rsp(dst_xmm, 0))
-                th.extend(b"\x48\x83\xc4\x30\xc3")
+                th.extend(b"\x48\x8d\x64\x24\x30\xc3")  # lea rsp, [rsp+0x30]; ret
                 counts["PBLENDVB"] += 1
 
             elif not info["is_3a"] and op == 0x17:  # PTEST dst, src
@@ -1369,27 +1374,27 @@ def patch_27h2_ssse3_sse41(
                 src_xmm = dst_xmm
                 dst_gpr = rm_reg
                 off_b = ((info["imm8"] & 1) * 8) if is_q else ((info["imm8"] & 3) * 4)
-                th.extend(b"\x48\x83\xec\x10")
+                th.extend(b"\x48\x8d\x64\x24\xf0")  # lea rsp, [rsp-0x10]
                 th.extend(_emit_movdqu_store_rsp(src_xmm, 0))
                 rex_mv = (0x48 if is_q else 0x40) | (4 if dst_gpr >= 8 else 0)
                 if rex_mv != 0x40:
                     th.append(rex_mv)
                 th.extend([0x8B, 0x44 | ((dst_gpr & 7) << 3), 0x24, off_b])
-                th.extend(b"\x48\x83\xc4\x10\xc3")
+                th.extend(b"\x48\x8d\x64\x24\x10\xc3")  # lea rsp, [rsp+0x10]; ret
                 counts["PEXTRD"] += 1
 
             elif info["is_3a"] and op == 0x20 and is_reg:  # PINSRB xmm, r32, imm8
                 site_mask = MISSING_SSE41
                 src_gpr = rm_reg
                 off_b = info["imm8"] & 15
-                th.extend(b"\x48\x83\xec\x10")
+                th.extend(b"\x48\x8d\x64\x24\xf0")  # lea rsp, [rsp-0x10]
                 th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
                 rex_mv = 0x40 | (4 if src_gpr >= 8 else 0)
                 if src_gpr >= 4:
                     th.append(rex_mv)
                 th.extend([0x88, 0x44 | ((src_gpr & 7) << 3), 0x24, off_b])
                 th.extend(_emit_movdqu_load_rsp(dst_xmm, 0))
-                th.extend(b"\x48\x83\xc4\x10\xc3")
+                th.extend(b"\x48\x8d\x64\x24\x10\xc3")  # lea rsp, [rsp+0x10]; ret
                 counts["PINSRB"] += 1
             else:
                 continue
@@ -1420,7 +1425,7 @@ def patch_27h2_ssse3_sse41(
         )
         buf, site_patches, counts, g_rva = _build_sse_cave(cave_rva)
         assert len(buf) == len(probe_buf), (
-            f"27H2 SSE cave size mismatch: {len(buf)} != {len(probe_buf)}"
+            f"SSE cave size mismatch: {len(buf)} != {len(probe_buf)}"
         )
         pe.data[cave_off : cave_off + len(buf)] = buf
 
@@ -1439,7 +1444,7 @@ def patch_27h2_ssse3_sse41(
         summary = ", ".join(f"{k}={v}" for k, v in counts.items() if v)
         if summary:
             notes.append(
-                f"27H2 Ring 0 SSSE3/SSE4.1 ({summary}) in {cave_sec} @ 0x{cave_rva:08X} ({len(buf)}B)"
+                f"Ring 0 SSSE3/SSE4.1 ({summary}) in {cave_sec} @ 0x{cave_rva:08X} ({len(buf)}B)"
             )
 
     return notes
@@ -1477,8 +1482,8 @@ def patch_24h2_26h2_kernel(
     need_lahf = bool(cfg.get("lahf", True))
     need_pw = bool(cfg.get("prefetchw", True))
     need_pop = bool(cfg.get("popcnt", True))
-    need_ssse3 = bool(cfg.get("ssse3", False)) and is_27h2
-    need_sse41 = bool(cfg.get("sse41", False)) and is_27h2
+    need_ssse3 = bool(cfg.get("ssse3", False))
+    need_sse41 = bool(cfg.get("sse41", False))
 
     ki_ud_rva = (
         ud_rva_override
@@ -1501,8 +1506,8 @@ def patch_24h2_26h2_kernel(
     cx_unmatched: list[tuple[str, str]] = []
 
     # Trigger mask for installing the #UD handler and companion legacy-CPU workarounds.
-    # On AMD K10 running 24H2-26H2, CX16/LAHF/PREFETCHW/POPCNT are all natively present,
-    # so ud_mask evaluates to 0 -> K10 skips #UD hooking and KVA Shadow disablement entirely.
+    # 24H2+ kernels execute SSSE3/SSE4.x without checking CPUID (e.g. PSHUFB in
+    # RtlLz4Decompress -> 0x154 on Phenom II), so AMD K10 needs the hook on every build.
     ud_mask = 0
     if need_cx16:
         ud_mask |= MISSING_CX16
@@ -1674,7 +1679,7 @@ def patch_24h2_26h2_kernel(
                 + b"\x90" * 5
             )
             extra_notes.append(
-                f"27H2 Ring 0/3 #UD ext (SSSE3/SSE4/SSE3) @ RVA 0x{ext_rva:08X} ({ext_sec}, {len(ext)}B)"
+                f"Ring 0/3 #UD ext (SSSE3/SSE4/SSE3) @ RVA 0x{ext_rva:08X} ({ext_sec}, {len(ext)}B)"
             )
         else:
             struct.pack_into("<i", ud, p_fb, (ki_ud_rva + 5) - (ud_rva + p_fb + 4))
@@ -1928,11 +1933,15 @@ def patch_24h2_26h2_kernel(
                 )
                 p = k + len(cet_op)
 
-    # 8. Win11 27H2+ (29529+) dynamic Ring 0 SSSE3 / SSE4.1 + CPUID 0x0A patches
+    # 8. Dynamic Ring 0 SSSE3 / SSE4.1 patches (24H2+) + CPUID 0x0A guard (27H2+, 29529+)
     if need_ssse3 or need_sse41:
         extra_notes.extend(
             patch_27h2_ssse3_sse41(
-                pe, need_ssse3, need_sse41, runtime_table=runtime_table
+                pe,
+                need_ssse3,
+                need_sse41,
+                runtime_table=runtime_table,
+                guard_leaf_0a=is_27h2,
             )
         )
 
