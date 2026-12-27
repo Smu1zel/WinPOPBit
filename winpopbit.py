@@ -253,9 +253,10 @@ def _menu_build():
         if supports_timer:
             print("\n  Motherboard timer mode:")
             print("  1. hpet       Un-blacklist NVIDIA nForce HPET (default; HPET-capable boards)")
-            print("  2. 8254       PC/AT 8254 PIT (early Athlon 64 / no-HPET nForce3/4 / VIA K8M800)")
-            print("  3. apic       Force invariant APIC timer (Pentium 4 Prescott / Intel 865/910/915)")
-            print("  4. apic-nohlt Invariant APIC timer + disable idle HLT")
+            print("  2. 8254       PC/AT 8254 PIT (early Athlon 64 / no-HPET nForce3/4 / VIA K8M800, any boards without ACPI HPET)")
+            print("\n  [!] The following exist for historical documentation/reference only. Do not use unless you know what you're doing!\n")
+            print("  3. apic       Force invariant APIC timer (legacy fallback; unsafe with deep C-states on pre-Nehalem)")
+            print("  4. apic-nohlt Force invariant APIC timer + disable idle HLT (legacy fallback; higher idle power)")
             print("  5. none       Skip all timer workarounds")
             t_map = {
                 "1": "hpet",
