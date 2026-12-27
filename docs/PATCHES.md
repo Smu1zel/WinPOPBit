@@ -33,7 +33,7 @@ early Athlon 64, and Pentium 4 Prescott in one build:
   * Runtime CPUID dispatcher at AddressOfEntryPoint (`runtime_cpuid=true` by
     default) checks CPUID once on the BSP before any kernel code executes and
     enables ONLY the workarounds for features the running CPU actually lacks:
-      - PREFETCHW (`CPUID.80000001h:ECX[8]`) — disabled on AMD K10 / modern CPUs
+      - PREFETCHW (`CPUID.80000001h:ECX[8]` or 3DNow! `EDX[31]`) — disabled on AMD K8/K10+ (only needed for very early EM64T P4/Xeon)
       - CMPXCHG16B (`CPUID.01h:ECX[13]`)     — disabled on K10 / Core 2 / VIA
       - LAHF_LM (`CPUID.80000001h:ECX[0]`)   — disabled on K10 / Core 2 / VIA
       - POPCNT (`CPUID.01h:ECX[23]`)         — disabled on K10 / VIA
@@ -941,8 +941,9 @@ use 8254 on machines that actually lack a usable HPET / invariant APIC timer.
 - **Applies:** Windows 10 / 11 x64 ntoskrnl.exe on CPUs without PREFETCHW
 - **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
 
-Pentium 4 (Prescott) and early Socket 754 Athlon 64 CPUs raise #UD on
-PREFETCHW before the kernel installs its exception handler.
+Very early 64-bit Intel EM64T CPUs (Socket 604 Xeon Nocona/Irwindale and early
+Socket 775 Pentium 4 Prescott) raise #UD on PREFETCHW before the kernel
+installs its exception handler.
 
 Capstone recursive disassembly verifies every real PREFETCHW instruction
 (including REX-prefixed forms) from PE entry, exports, `.pdata` functions, and
@@ -951,8 +952,8 @@ never modified.
 
 Modes via `-O prefetchw=auto|force|none`:
   - `auto`  (default): installs the boot-time CPUID dispatcher at entry point
-    so CPUs advertising `CPUID.80000001h:ECX[8]` (e.g. AMD K10, Broadwell+,
-    Zen) skip the workaround completely and execute native PREFETCHW.
+    so CPUs advertising `CPUID.80000001h:ECX[8]` or 3DNow! `EDX[31]` (e.g.
+    AMD K8/K10+) skip the workaround completely and execute native PREFETCHW.
   - `force`: statically rewrites all verified PREFETCHW sites to `0F 1F /0`.
   - `none`:  disables the pass completely.
 
@@ -969,8 +970,9 @@ Modes via `-O prefetchw=auto|force|none`:
 - **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
 
 winload.exe and winload.efi execute PREFETCHW before the kernel installs its
-#UD handler. On CPUs that lack PREFETCHW (Pentium 4 Prescott, early Socket 754
-Athlon 64), this causes a silent reset with no bugcheck or bootlog entry.
+#UD handler. On very early 64-bit Intel EM64T CPUs that #UD on PREFETCHW
+(Socket 604 Xeon Nocona/Irwindale, early Socket 775 Pentium 4 Prescott), this
+causes a silent reset with no bugcheck or bootlog entry.
 
 Capstone recursive disassembly verifies every real PREFETCHW instruction
 (including REX-prefixed forms like `prefetchw [r8]`) from PE entry, exports,
@@ -978,7 +980,7 @@ Capstone recursive disassembly verifies every real PREFETCHW instruction
 
 Modes via `-O prefetchw=auto|force|none`:
   - `auto`  (default): installs the boot-time CPUID dispatcher at entry point
-    so CPUs advertising `CPUID.80000001h:ECX[8]` (e.g. AMD K10, Broadwell+,
-    Zen) skip the workaround completely and execute native PREFETCHW.
+    so CPUs advertising `CPUID.80000001h:ECX[8]` or 3DNow! `EDX[31]` (e.g.
+    AMD K8/K10+) skip the workaround completely and execute native PREFETCHW.
   - `force`: statically rewrites all verified PREFETCHW sites to `0F 1F /0`.
   - `none`:  disables the pass completely.

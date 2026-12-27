@@ -450,9 +450,10 @@ def neutralize_prefetchw(
 
     Modes (via `-O prefetchw=...` or `-O mode=...`):
       - `auto`  (default): installs the boot-time runtime CPUID dispatcher so
-        CPUs with native PREFETCHW (`CPUID.80000001h:ECX[8] == 1`, e.g. AMD K10)
-        execute native PREFETCHW with zero rewrites, while CPUs lacking it
-        rewrite all verified sites to `0F 1F /0` at entry point.
+        CPUs with native PREFETCHW (`CPUID.80000001h:ECX[8] == 1` or 3DNow!
+        `EDX[31] == 1`, e.g. AMD K8/K10+) execute native PREFETCHW with zero
+        rewrites, while early EM64T CPUs lacking it rewrite all verified sites
+        to `0F 1F /0` at entry point.
       - `force`: rewrites all verified PREFETCHW sites statically to `0F 1F /0`.
       - `none`:  skips the PREFETCHW pass completely.
     """
@@ -511,7 +512,7 @@ def neutralize_prefetchw(
             "patched",
             f"Installed runtime CPUID-gated PREFETCHW dispatcher in {info} @ RVA 0x{cave_rva:X} "
             f"covering {len(verified)} verified site(s){skipped_note} "
-            "(disabled automatically when CPUID.80000001h:ECX[8] == 1).",
+            "(disabled automatically when CPUID.80000001h:ECX[8] or EDX[31] == 1).",
         )
 
     secs = _sections(img)

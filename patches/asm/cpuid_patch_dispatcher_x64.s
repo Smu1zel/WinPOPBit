@@ -5,7 +5,7 @@
  * ntoskrnl.exe. Queries CPUID once on the bootstrap processor (BSP) before any
  * patched code executes and computes a bitmask of features MISSING on this CPU:
  *
- *   bit  0 (0x0001): PREFETCHW   (CPUID.80000001h:ECX[8]  == 0)
+ *   bit  0 (0x0001): PREFETCHW   (CPUID.80000001h:ECX[8] == 0 && EDX[31] == 0)
  *   bit  1 (0x0002): CMPXCHG16B  (CPUID.01h:ECX[13]       == 0)
  *   bit  2 (0x0004): LAHF_LM     (CPUID.80000001h:ECX[0]  == 0)
  *   bit  3 (0x0008): POPCNT      (CPUID.01h:ECX[23]       == 0)
@@ -124,7 +124,7 @@ cpuid_patch_dispatcher:
 .L_no_cet:
     or   r12d, 0x0200
 
-    /* Extended Leaf 0x80000001: PREFETCHW (ECX[8]), LAHF_LM (ECX[0]), AMD SVM (ECX[2]) */
+    /* Extended Leaf 0x80000001: PREFETCHW (ECX[8] or 3DNow! EDX[31]), LAHF_LM (ECX[0]), AMD SVM (ECX[2]) */
 .L_ext_leaf:
     mov  eax, 0x80000000
     cpuid
@@ -133,6 +133,8 @@ cpuid_patch_dispatcher:
     mov  eax, 0x80000001
     cpuid
     bt   ecx, 8                     /* 3DNowPrefetch / PREFETCHW */
+    jc   1f
+    bt   edx, 31                    /* 3DNow! (early AMD K8 has native PREFETCHW without ECX[8]) */
     jc   1f
     or   r12d, 0x0001
 1:  bt   ecx, 0                     /* LAHF_LM */

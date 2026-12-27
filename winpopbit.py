@@ -277,7 +277,7 @@ def _menu_build():
 
         if supports_prefetchw:
             print("\n  PREFETCHW handling (ntoskrnl + winload):")
-            print("  1. auto       Runtime CPUID-gated (native PREFETCHW on AMD K10/modern; NOP on P4/early K8)")
+            print("  1. auto       Runtime CPUID-gated (only needed for very early EM64T P4/Xeon; native on AMD K8/K10+)")
             print("  2. force      Statically rewrite verified PREFETCHW sites to NOP")
             print("  3. none       Skip the PREFETCHW pass completely")
             pw_map = {"1": "auto", "2": "force", "3": "none"}
