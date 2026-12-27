@@ -1,12 +1,13 @@
 /*
- * SSSE3/SSE4.1 software cores (PSHUFB, PMADDUBSW, PBLENDVB, PTEST) for the
- * dynamic 24H2+ Ring 0 thunks. PALIGNR, PEXTRD/Q and PINSRB need no core: their
- * thunks are emitted entirely by src/core/legacy_native.py.
+ * SSSE3/SSE4.1 software cores (PSHUFB, PMADDUBSW, PTEST) for the dynamic
+ * 24H2+ Ring 0 thunks. PALIGNR, PBLENDVB, PEXTRD/Q, PINSRB, `PTEST x, x` and
+ * PSHUFB with a known selector need no core: src/core/legacy_native.py emits
+ * SSE2 thunks for them.
  *
  * The calling thunk builds this frame, then does `call core_*`:
  *   [thunk rsp + 0x00] : dst operand (16 bytes)
  *   [thunk rsp + 0x10] : src operand (16 bytes)
- *   [thunk rsp + 0x20] : result (PSHUFB / PMADDUBSW) or XMM0 mask (PBLENDVB)
+ *   [thunk rsp + 0x20] : result (PSHUFB / PMADDUBSW)
  * Inside a core those offsets grow by 8 (return address) + 8 per push.
  *
  * All GPRs are preserved. RFLAGS is preserved too, except by PTEST, which
@@ -79,26 +80,6 @@ __popf_export_core_pmaddubsw:
     jb .L_pmadd_loop
     pop r8
     pop rdx
-    pop rcx
-    pop rax
-    popfq
-    ret
-
-/* --- PBLENDVB: if (mask[i] & 0x80) dst[i] = src[i] (3 pushes, so dst is at 0x20) --- */
-__popf_export_core_pblendvb:
-    pushfq
-    push rax
-    push rcx
-    xor ecx, ecx
-.L_pblendvb_loop:
-    test byte ptr [rsp + rcx + 0x40], 0x80      /* mask[i] */
-    jz .L_pblendvb_next
-    mov al, byte ptr [rsp + rcx + 0x30]         /* src[i] */
-    mov byte ptr [rsp + rcx + 0x20], al         /* dst[i] */
-.L_pblendvb_next:
-    inc ecx
-    cmp ecx, 16
-    jb .L_pblendvb_loop
     pop rcx
     pop rax
     popfq

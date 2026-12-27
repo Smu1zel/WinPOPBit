@@ -412,7 +412,10 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
             self.assertEqual(mnems[-1], "ret")
             # Cores called from thunks save/restore RFLAGS themselves (PUSHFQ/POPFQ)
             self.assertLessEqual(
-                set(mnems), {"lea", "movdqu", "mov", "call", "ret"}, f"site 0x{rva:X}"
+                set(mnems),
+                {"lea", "movdqu", "mov", "call", "ret"}
+                | {"pxor", "pcmpgtb", "pandn", "movdqa"},  # inline SSE2 PBLENDVB
+                f"site 0x{rva:X}",
             )
 
     @unittest.skipUnless(
@@ -457,7 +460,17 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                 "660f38104120660f6fc8",
                 lambda m, _d, s: bytes(b if k & 0x80 else k for k, b in zip(m, s)),
             ),
+            "pblendvb xmm1, xmm0": (
+                "660f3810c8",
+                lambda m, d, _s: bytes(k if k & 0x80 else a for k, a in zip(m, d)),
+            ),
+            "pblendvb xmm0, xmm2": (
+                "660f3810c2660f6fc8",
+                lambda m, _d, s: bytes(b if k & 0x80 else k for k, b in zip(m, s)),
+            ),
+            "pblendvb xmm1, xmm1": ("660f3810c9", lambda _m, d, _s: d),
             "ptest": ("660f3817ca", lambda _m, d, _s: d),
+            "ptest xmm1, xmm1": ("660f3817c9", lambda _m, d, _s: d),
         }
         # rcx -> [xmm0, xmm1, xmm2, out xmm1, rflags before, rflags after]
         head = bytes.fromhex(
@@ -501,6 +514,8 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                 buf = ctypes.create_string_buffer(0x50)
                 for n in range(200):
                     mask, dst, src = (rng.randbytes(16) for _ in range(3))
+                    if n % 16 == 3:
+                        dst = bytes(16)
                     if n % 4 == 0:
                         src = bytes(16)
                     elif n % 4 == 1:
@@ -513,8 +528,156 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                         zf = not any(a & b for a, b in zip(dst, src))
                         cf = not any(~a & b for a, b in zip(dst, src))
                         self.assertEqual(after & flag_mask, zf << 6 | cf)
+                    elif name == "ptest xmm1, xmm1":
+                        # PF (0x04) is documented as unreliable for this form
+                        self.assertEqual(after & 0x8C1, (not any(dst)) << 6 | 1)
                     else:
                         self.assertEqual(after & flag_mask, before & flag_mask)
+
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and platform.machine() == "AMD64"
+        and sys.maxsize > 2**32,
+        "executes x86-64 machine code",
+    )
+    def test_fixed_selector_pshufb_thunks(self):
+        """SSE2 PSHUFB thunks must match PSHUFB, even if the selector guess is wrong."""
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        sse_cores = parse_byte_block(rule.params["sse_cores_payload"])
+        legacy_native.set_runtime_blobs(b"\x90", b"\x90", b"\x90", sse_cores, b"\x90")
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+        rng = random.Random(2)
+
+        def rip(op: str, at: int) -> bytes:
+            """`op [rip+disp32]` located at text offset `at`, pointing at .rdata."""
+            b = bytes.fromhex(op)
+            return b + struct.pack("<i", 0x1000 - (at + len(b) + 4))
+
+        flags_in = bytes.fromhex("33c083f801")  # xor eax, eax; cmp eax, 1
+        # pushfq; pop rax; mov [rcx+0x20], rax; movdqu [rcx+0x10], xmm1; ret
+        tail = bytes.fromhex("9c5848894120f30f7f4910c3")
+
+        for selector in legacy_native.FIXED_PSHUFB:
+            for form in ("rip constant", "register", "register, wrong guess"):
+                with self.subTest(selector=selector.hex(), form=form):
+                    text = bytearray(bytes.fromhex("f30f6f09") + flags_in)
+                    if form == "rip constant":
+                        site = len(text)
+                        text += rip("660f38000d", site)  # pshufb xmm1, [rip+sel]
+                    else:
+                        text += rip("660f6f15", len(text))  # movdqa xmm2, [rip+sel]
+                        if form != "register":
+                            text += bytes.fromhex("f30f6f5130")  # movdqu xmm2, [rcx+0x30]
+                        site = len(text)
+                        text += bytes.fromhex("660f3800ca")  # pshufb xmm1, xmm2
+                    text += tail
+                    pe = legacy_native.PEImage(
+                        _make_x64_pe(
+                            bytes(text),
+                            text_vsize=len(text),
+                            # RVA 0x2000: initialized data, read-only, non-paged
+                            extra_sections=[(b".rdata", selector, 0x48000040)],
+                        )
+                    )
+                    notes = legacy_native.patch_ssse3_sse41(pe, True, True)
+                    self.assertTrue(any("fixed-pattern PSHUFB=1" in n for n in notes))
+                    self.assertEqual(pe.data[pe.rva_to_off(0x1000 + site)], 0xE8)
+
+                    mem = k32.VirtualAlloc(None, 0x10000, 0x3000, 0x40)
+                    self.assertTrue(mem)
+                    self.addCleanup(k32.VirtualFree, mem, 0, 0x8000)
+                    for s in pe.sections:
+                        raw = bytes(pe.data[s["roff"] : s["roff"] + s["rsz"]])
+                        ctypes.memmove(mem + s["rva"], raw, len(raw))
+                    run = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(mem + 0x1000)
+
+                    buf = ctypes.create_string_buffer(0x40)
+                    for _ in range(50):
+                        dst, other = rng.randbytes(16), rng.randbytes(16)
+                        ctypes.memmove(buf, dst + bytes(32) + other, 0x40)
+                        run(ctypes.addressof(buf))
+                        sel = other if form == "register, wrong guess" else selector
+                        want = bytes(0 if x & 0x80 else dst[x & 15] for x in sel)
+                        self.assertEqual(buf.raw[0x10:0x20], want)
+                        after = struct.unpack_from("<Q", buf.raw, 0x20)[0]
+                        self.assertEqual(after & 0x8D5, 0x95)  # CF, PF, AF, SF
+
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and platform.machine() == "AMD64"
+        and sys.maxsize > 2**32,
+        "executes x86-64 machine code",
+    )
+    def test_lz4_repeat_pshufb_thunk(self):
+        """The LZ4 thunk must match PSHUFB for every row and for addresses outside the table."""
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        sse_cores = parse_byte_block(rule.params["sse_cores_payload"])
+        legacy_native.set_runtime_blobs(b"\x90", b"\x90", b"\x90", sse_cores, b"\x90")
+
+        # movdqu xmm1, [rcx]; mov rdx, [rcx+0x20]; mov rax, [rcx+0x28]
+        # xor r8d, r8d; cmp r8d, 1; pshufb xmm1, [rdx+rax*8+0x2000]
+        # pushfq; pop r8; mov [rcx+0x30], r8; movdqu [rcx+0x10], xmm1; ret
+        text = bytes.fromhex(
+            "f30f6f09488b5120488b41284533c04183f801"
+            "660f38008cc200200000"
+            "9c41584c894130f30f7f4910c3"
+        )
+        rdata = legacy_native.REPEAT_TABLE + bytes(range(15, -1, -1)) * 2
+        pe = legacy_native.PEImage(
+            _make_x64_pe(
+                text,
+                text_vsize=len(text),
+                extra_sections=[(b".rdata", rdata, 0x48000040)],
+            )
+        )
+        notes = legacy_native.patch_ssse3_sse41(pe, True, True)
+        self.assertTrue(any("LZ4 PSHUFB=1" in n for n in notes))
+        self.assertEqual(pe.data[pe.rva_to_off(0x1000 + 19)], 0xE8)
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+        mem = k32.VirtualAlloc(None, 0x10000, 0x3000, 0x40)
+        self.assertTrue(mem)
+        self.addCleanup(k32.VirtualFree, mem, 0, 0x8000)
+        for s in pe.sections:
+            raw = bytes(pe.data[s["roff"] : s["roff"] + s["rsz"]])
+            ctypes.memmove(mem + s["rva"], raw, len(raw))
+        run = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(mem + 0x1000)
+
+        rng = random.Random(3)
+        buf = ctypes.create_string_buffer(0x40)
+        for row in range(18):  # rows 16-17 lie past the table: generic fallback
+            sel = rdata[row * 16 : row * 16 + 16]
+            for _ in range(20):
+                dst = rng.randbytes(16)
+                ctypes.memmove(buf, dst + bytes(16) + struct.pack("<QQ", mem, row * 2), 48)
+                run(ctypes.addressof(buf))
+                want = bytes(0 if x & 0x80 else dst[x & 15] for x in sel)
+                self.assertEqual(buf.raw[0x10:0x20], want, f"row {row}")
+                after = struct.unpack_from("<Q", buf.raw, 0x30)[0]
+                self.assertEqual(after & 0x8D5, 0x95)  # CF, PF, AF, SF
 
     def test_cx16_user_pte_guard_wires_mi_get_pte_address(self):
         """Regression test for 0x0A (IRQL=0xFF) user-mode CX16 transition PTE guard."""
