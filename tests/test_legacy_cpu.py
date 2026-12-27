@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
+import platform
+import random
 import struct
+import sys
 import unittest
 from pathlib import Path
 
@@ -307,7 +311,7 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
         pe_bytes = _make_x64_pe(text, text_vsize=len(text), text_raw_size=0x400)
         pe = legacy_native.PEImage(pe_bytes)
         rt = legacy_native.RuntimePatchTable()
-        notes = legacy_native.patch_27h2_ssse3_sse41(
+        notes = legacy_native.patch_ssse3_sse41(
             pe, need_ssse3=True, need_sse41=True, runtime_table=rt
         )
         self.assertTrue(any("PBLENDVB=20" in n for n in notes), notes)
@@ -393,7 +397,7 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
         text = b"".join(sites) + b"\xc3"
         pe = legacy_native.PEImage(_make_x64_pe(text, text_vsize=len(text)))
         rt = legacy_native.RuntimePatchTable()
-        legacy_native.patch_27h2_ssse3_sse41(pe, True, True, runtime_table=rt)
+        legacy_native.patch_ssse3_sse41(pe, True, True, runtime_table=rt)
         self.assertEqual(rt.write_count, len(sites))
 
         md = Cs(CS_ARCH_X86, CS_MODE_64)
@@ -410,6 +414,107 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
             self.assertLessEqual(
                 set(mnems), {"lea", "movdqu", "mov", "call", "ret"}, f"site 0x{rva:X}"
             )
+
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and platform.machine() == "AMD64"
+        and sys.maxsize > 2**32,
+        "executes x86-64 machine code",
+    )
+    def test_sse_thunks_execute_correctly(self):
+        """Run the inline thunks and compare them with a Python model of each instruction.
+
+        Regression test for the PBLENDVB core overwriting its own return address.
+        """
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_24h2.popf")
+        rule = next(r for r in spec.rules if r.name == "legacy_24h2")
+        sse_cores = parse_byte_block(rule.params["sse_cores_payload"])
+        legacy_native.set_runtime_blobs(b"\x90", b"\x90", b"\x90", sse_cores, b"\x90")
+
+        def pmaddubsw(_mask: bytes, dst: bytes, src: bytes) -> bytes:
+            signed = struct.unpack("16b", src)
+            sums = (
+                dst[i] * signed[i] + dst[i + 1] * signed[i + 1] for i in range(0, 16, 2)
+            )
+            return struct.pack("<8h", *(max(-32768, min(32767, s)) for s in sums))
+
+        # Sites are `op xmm1, xmm2` unless noted (implicit PBLENDVB mask in xmm0)
+        cases = {
+            "pshufb": (
+                "660f3800ca",
+                lambda _m, d, s: bytes(0 if x & 0x80 else d[x & 15] for x in s),
+            ),
+            "pmaddubsw": ("660f3804ca", pmaddubsw),
+            "palignr": ("660f3a0fca05", lambda _m, d, s: (s + d)[5:21]),
+            "pblendvb": (
+                "660f3810ca",
+                lambda m, d, s: bytes(b if k & 0x80 else a for k, a, b in zip(m, d, s)),
+            ),
+            # pblendvb xmm0, [rcx+0x20]; movdqa xmm1, xmm0 (mask register is also dst)
+            "pblendvb xmm0, m128": (
+                "660f38104120660f6fc8",
+                lambda m, _d, s: bytes(b if k & 0x80 else k for k, b in zip(m, s)),
+            ),
+            "ptest": ("660f3817ca", lambda _m, d, _s: d),
+        }
+        # rcx -> [xmm0, xmm1, xmm2, out xmm1, rflags before, rflags after]
+        head = bytes.fromhex(
+            "f30f6f01f30f6f4910f30f6f5120"  # movdqu xmm0..xmm2, [rcx + 0/0x10/0x20]
+            "33c083f801"  # xor eax, eax; cmp eax, 1 (sets CF and SF)
+            "9c5848894140"  # pushfq; pop rax; mov [rcx+0x40], rax
+        )
+        tail = bytes.fromhex(
+            "9c5848894148"  # pushfq; pop rax; mov [rcx+0x48], rax
+            "f30f7f4930c3"  # movdqu [rcx+0x30], xmm1; ret
+        )
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+        rng = random.Random(1)
+        flag_mask = 0x8D5
+
+        for name, (site, model) in cases.items():
+            with self.subTest(name):
+                text = head + bytes.fromhex(site) + tail
+                pe = legacy_native.PEImage(_make_x64_pe(text, text_vsize=len(text)))
+                legacy_native.patch_ssse3_sse41(pe, True, True)
+                site_off = pe.rva_to_off(0x1000 + len(head))
+                self.assertEqual(pe.data[site_off], 0xE8)  # never runs the real opcode
+
+                mem = k32.VirtualAlloc(None, 0x10000, 0x3000, 0x40)
+                self.assertTrue(mem)
+                self.addCleanup(k32.VirtualFree, mem, 0, 0x8000)
+                for s in pe.sections:
+                    raw = bytes(pe.data[s["roff"] : s["roff"] + s["rsz"]])
+                    ctypes.memmove(mem + s["rva"], raw, len(raw))
+                run = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(mem + 0x1000)
+
+                buf = ctypes.create_string_buffer(0x50)
+                for n in range(200):
+                    mask, dst, src = (rng.randbytes(16) for _ in range(3))
+                    if n % 4 == 0:
+                        src = bytes(16)
+                    elif n % 4 == 1:
+                        src = dst
+                    ctypes.memmove(buf, mask + dst + src, 48)
+                    run(ctypes.addressof(buf))
+                    self.assertEqual(buf.raw[0x30:0x40], model(mask, dst, src))
+                    before, after = struct.unpack_from("<QQ", buf.raw, 0x40)
+                    if name == "ptest":
+                        zf = not any(a & b for a, b in zip(dst, src))
+                        cf = not any(~a & b for a, b in zip(dst, src))
+                        self.assertEqual(after & flag_mask, zf << 6 | cf)
+                    else:
+                        self.assertEqual(after & flag_mask, before & flag_mask)
 
     def test_cx16_user_pte_guard_wires_mi_get_pte_address(self):
         """Regression test for 0x0A (IRQL=0xFF) user-mode CX16 transition PTE guard."""
@@ -471,7 +576,7 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
             "cx16_tramp": parse_byte_block(rule_cx16.params["tramp_payload"]),
             "lahf_stub": parse_byte_block(rule_cx16.params["lahf_payload"]),
             "ud24": parse_byte_block(rule_24.params["ud24_payload"]),
-            "ud27_ext": parse_byte_block(rule_24.params["ud27_ext_payload"]),
+            "ud_sse_ext": parse_byte_block(rule_24.params["ud_sse_ext_payload"]),
         }
         md = Cs(CS_ARCH_X86, CS_MODE_64)
         for name, blob in blobs.items():

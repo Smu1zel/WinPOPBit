@@ -25,7 +25,7 @@
 ##### `legacy_24h2` — Install the unified Win11 24H2..27H2 CPUID-gated CPU & timer bundle (`option: patch_legacy_24h2`, default `true`)
 
 - **Applies:** Windows 11 24H2 / 25H2 / 26H2 / 27H2 x64 (AMD K10, Core 2, VIA U3xxx, early Athlon 64, Pentium 4 Prescott)
-- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s), [`patches/asm/legacy24h2_shim_x64.s`](../patches/asm/legacy24h2_shim_x64.s), [`patches/asm/ud_handler_24h2_x64.s`](../patches/asm/ud_handler_24h2_x64.s), [`patches/asm/popcnt_core_x64.s`](../patches/asm/popcnt_core_x64.s), [`patches/asm/sse_cores_27h2_x64.s`](../patches/asm/sse_cores_27h2_x64.s), [`patches/asm/ud_handler_27h2_ext_x64.s`](../patches/asm/ud_handler_27h2_ext_x64.s)
+- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s), [`patches/asm/legacy24h2_shim_x64.s`](../patches/asm/legacy24h2_shim_x64.s), [`patches/asm/ud_handler_24h2_x64.s`](../patches/asm/ud_handler_24h2_x64.s), [`patches/asm/popcnt_core_x64.s`](../patches/asm/popcnt_core_x64.s), [`patches/asm/sse_cores_x64.s`](../patches/asm/sse_cores_x64.s), [`patches/asm/ud_handler_sse_ext_x64.s`](../patches/asm/ud_handler_sse_ext_x64.s)
 
 Unified Windows 11 24H2+ kernel patcher covering AMD K10, Core 2, VIA U3xxx,
 early Athlon 64, and Pentium 4 Prescott in one build:

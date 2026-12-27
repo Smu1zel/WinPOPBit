@@ -11,7 +11,7 @@
  *   - 0x11223344: rel32 target of CX16 atomic shim (`push r9; jmp rel32`)
  *   - 0x22334455: rel32 target of `call MiGetPteAddress` (or 5x NOP if unavailable)
  *   - `48 83 ec 08 55 e9 88 77 66 55`: fallback trampoline (`sub rsp, 8; push rbp; jmp KiInvalidOpcodeFault+5`)
- *     (overwritten by legacy_native.py with `jmp ud_handler_27h2_ext` on 27H2+)
+ *     (overwritten by legacy_native.py with `jmp ud_ext_entry` when SSSE3/SSE4 emulation is enabled)
  */
 .intel_syntax noprefix
 .code64

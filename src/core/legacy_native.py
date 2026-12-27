@@ -31,8 +31,8 @@ MISSING_AMD_SVM = 0x0400
 DEFAULT_SHIM = b""
 UD_24H2_BIN = b""
 POPCNT_CORE_BIN = b""
-SSE_CORES_27H2 = b""
-UD_27H2_EXT = b""
+SSE_CORES_BIN = b""
+UD_SSE_EXT_BIN = b""
 TIMER_8254_MAGIC = b"WINPOPBIT_8254!"
 
 
@@ -104,14 +104,14 @@ def set_runtime_blobs(
     ud24: bytes,
     popcnt_core: bytes,
     sse_cores: bytes = b"",
-    ud27_ext: bytes = b"",
+    ud_sse_ext: bytes = b"",
 ) -> None:
-    global DEFAULT_SHIM, UD_24H2_BIN, POPCNT_CORE_BIN, SSE_CORES_27H2, UD_27H2_EXT
+    global DEFAULT_SHIM, UD_24H2_BIN, POPCNT_CORE_BIN, SSE_CORES_BIN, UD_SSE_EXT_BIN
     DEFAULT_SHIM = bytes(shim)
     UD_24H2_BIN = bytes(ud24)
     POPCNT_CORE_BIN = bytes(popcnt_core)
-    SSE_CORES_27H2 = bytes(sse_cores)
-    UD_27H2_EXT = bytes(ud27_ext)
+    SSE_CORES_BIN = bytes(sse_cores)
+    UD_SSE_EXT_BIN = bytes(ud_sse_ext)
 
 
 CX16_PATTERNS = [
@@ -160,6 +160,7 @@ IMAGE_SCN_MEM_NOT_PAGED = 0x08000000
 IMAGE_SCN_MEM_DISCARD = 0x02000000
 IMAGE_SCN_CNT_CODE = 0x00000020
 
+# Must match the __popf_export_core_* labels in patches/asm/sse_cores_x64.s
 SSE_CORE_OFFS = {
     "core_pblendvb": 130,
     "core_pmaddubsw": 46,
@@ -1136,7 +1137,7 @@ def _emit_movdqu_load_from_mem(
     return bytes(b)
 
 
-def patch_27h2_ssse3_sse41(
+def patch_ssse3_sse41(
     pe: PEImage,
     need_ssse3: bool,
     need_sse41: bool,
@@ -1231,7 +1232,7 @@ def patch_27h2_ssse3_sse41(
         dict[str, int],
         int | None,
     ]:
-        buf = bytearray(SSE_CORES_27H2)
+        buf = bytearray(SSE_CORES_BIN)
         while len(buf) % 16:
             buf.append(0xCC)
         core_base = cave_rva
@@ -1333,6 +1334,8 @@ def patch_27h2_ssse3_sse41(
                 site_mask = MISSING_SSE41
                 th.extend(b"\x48\x8d\x64\x24\xd0")  # lea rsp, [rsp-0x30]
                 th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
+                # Save the XMM0 mask before a memory source can overwrite it (dst == xmm0)
+                th.extend(_emit_movdqu_store_rsp(0, 32))
                 if is_reg:
                     th.extend(_emit_movdqu_store_rsp(rm_reg, 16))
                 else:
@@ -1342,7 +1345,6 @@ def patch_27h2_ssse3_sse41(
                         )
                     )
                     th.extend(_emit_movdqu_store_rsp(dst_xmm, 16))
-                th.extend(_emit_movdqu_store_rsp(0, 32))
                 core_t = core_base + SSE_CORE_OFFS["core_pblendvb"]
                 th.extend(b"\xe8" + struct.pack("<i", core_t - (th_rva + len(th) + 5)))
                 th.extend(_emit_movdqu_load_rsp(dst_xmm, 0))
@@ -1661,7 +1663,7 @@ def patch_24h2_26h2_kernel(
                 assert p_pte >= 1 and ud[p_pte - 1] == 0xE8
                 ud[p_pte - 1 : p_pte + 4] = b"\x90" * 5
         if need_sse41 or need_ssse3:
-            ext = bytearray(UD_27H2_EXT)
+            ext = bytearray(UD_SSE_EXT_BIN)
             p_ext_fb = ext.find(b"\x88\x77\x66\x55")
             ext_rva, ext_off, ext_sec = pe.find_or_alloc_exec_cave(
                 len(ext),
@@ -1936,7 +1938,7 @@ def patch_24h2_26h2_kernel(
     # 8. Dynamic Ring 0 SSSE3 / SSE4.1 patches (24H2+) + CPUID 0x0A guard (27H2+, 29529+)
     if need_ssse3 or need_sse41:
         extra_notes.extend(
-            patch_27h2_ssse3_sse41(
+            patch_ssse3_sse41(
                 pe,
                 need_ssse3,
                 need_sse41,

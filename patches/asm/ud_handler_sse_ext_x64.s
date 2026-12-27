@@ -1,11 +1,11 @@
 /*
- * Windows 11 27H2+ Ring 0 & Ring 3 #UD Extension Handler (x86-64).
+ * Windows 11 24H2+ Ring 0 & Ring 3 SSE #UD Extension Handler (x86-64).
  *
  * Chained from ud_handler_24h2_x64.s when an invalid opcode is not handled by
  * the base CX16 / POPCNT / PREFETCHW / LAHF / SAHF emulator.
  *
  * Emulates the SSSE3, SSE4.1, SSE4.2, and SSE3 instructions emitted by the
- * Windows 11 27H2 kernel, boot drivers (e.g. partmgr.sys, mountmgr.sys,
+ * Windows 11 24H2+ kernel, boot drivers (e.g. partmgr.sys, mountmgr.sys,
  * dxgmms2.sys, KernelFSFormatter.sys, refs.sys), and user-mode system binaries
  * (e.g. smss.exe, wininit.exe, services.exe, win32kbase.sys):
  *

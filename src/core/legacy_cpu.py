@@ -1329,7 +1329,7 @@ def apply_legacy_24h2_op(
         "ud24_payload",
         "popcnt_core_payload",
         "sse_cores_payload",
-        "ud27_ext_payload",
+        "ud_sse_ext_payload",
     )
     missing_params = [key for key in required if key not in params]
     if missing_params:
@@ -1342,10 +1342,10 @@ def apply_legacy_24h2_op(
         ud24 = parse_byte_block(params["ud24_payload"])
         popcnt_core = parse_byte_block(params["popcnt_core_payload"])
         sse_cores = parse_byte_block(params["sse_cores_payload"])
-        ud27_ext = parse_byte_block(params["ud27_ext_payload"])
+        ud_sse_ext = parse_byte_block(params["ud_sse_ext_payload"])
     except Exception as exc:  # noqa: BLE001
         return ("error", f"legacy_24h2 payload parse failed: {exc}")
-    if not shim or not ud24 or not popcnt_core or not sse_cores or not ud27_ext:
+    if not shim or not ud24 or not popcnt_core or not sse_cores or not ud_sse_ext:
         return ("error", "legacy_24h2 payloads must be non-empty.")
 
     pe_probe = legacy_native.PEImage(img.data)
@@ -1439,7 +1439,7 @@ def apply_legacy_24h2_op(
         ud24 + LEGACY24_MAGIC,
         popcnt_core,
         sse_cores + LEGACY24_MAGIC,
-        ud27_ext,
+        ud_sse_ext,
     )
     pe = legacy_native.PEImage(img.data)
     try:
