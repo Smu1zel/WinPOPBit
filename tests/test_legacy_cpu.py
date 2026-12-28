@@ -1191,6 +1191,170 @@ class TestCx16AndRuntimeTable(unittest.TestCase):
                 self.assertEqual(io.raw[0x30:0x40], want)
                 self.assertEqual(struct.unpack_from("<Q", io.raw, 0x28)[0], 0x0002)
 
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and platform.machine() == "AMD64"
+        and sys.maxsize > 2**32,
+        "executes x86-64 machine code",
+    )
+    def test_8254_pit_preserves_live_data_and_executes_discover_and_arm(self):
+        """8254 PIT restoration must never clobber live .data globals, must build the
+        TIMER_INITIALIZATION_BLOCK on the stack, and must clamp/serialize Arm & Stop."""
+        from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+        from src.core.pattern import parse_byte_block
+
+        spec = load_popf(ROOT / "patches" / "ntoskrnl" / "legacy_timer.popf")
+        rule = next(r for r in spec.rules if r.name == "timer_patches")
+        pit_payload = parse_byte_block(rule.params["pit8254_payload"])
+        pit_fixups = list(rule.params["pit8254_fixups"])
+        pit_exports = dict(rule.params["pit8254_exports"])
+        legacy_native.set_pit8254_blob(pit_payload, pit_fixups, pit_exports)
+
+        # Synthetic .text with HalpHvWatchdog* signatures + a mock HalpTimerRegister
+        # Mock HalpTimerRegister(rcx=&block, edx=flags): copies 0x90 bytes to [r15] and edx to [r15+0x90]
+        mock_reg = bytes.fromhex(
+            "56574889ce4c89ff"  # push rsi; push rdi; mov rsi, rcx; mov rdi, r15
+            "b990000000f3a4"  # mov ecx, 0x90; rep movsb
+            "41899790000000"  # mov [r15+0x90], edx
+            "33c05f5ec3"  # xor eax, eax; pop rdi; pop rsi; ret
+        )
+        # HalpHvWatchdogDiscover: prologue + cpuid 0x40000003 + caps 0x28020 + call mock_reg
+        disc_rva = 0x1000
+        reg_rva = 0x1040
+        disc_code = bytearray(bytes.fromhex("48895c240855b8030000400fa220800200"))
+        disc_code.extend(b"\xe8" + struct.pack("<i", reg_rva - (disc_rva + len(disc_code) + 5)))
+        disc_code.append(0xC3)
+
+        init_rva = 0x1080
+        stop_rva = 0x10A0
+        arm_rva = 0x10C0
+        ack_rva = 0x10E0
+        text = bytearray(0x140)
+        text[0x00 : len(disc_code)] = disc_code
+        text[0x40 : 0x40 + len(mock_reg)] = mock_reg
+        text[0x80 : 0x80 + 14] = bytes.fromhex("b80200000033d2b9100100400f30")
+        text[0xA0 : 0xA0 + 12] = bytes.fromhex("33c0b91001004033d20f30c3")
+        text[0xC0 : 0xC0 + 17] = bytes.fromhex("498bd0498bc048c1ea20b9110100400f30")
+        text[0xE0 : 0xE0 + 16] = bytes.fromhex("658b0425a4010000488d0440488b44c1")
+
+        # .data with a 0x2200-byte zero region (live zero-initialized globals!)
+        orig_data = b"\x00" * 0x2200
+        pe_bytes = _make_x64_pe(
+            bytes(text),
+            text_vsize=len(text),
+            extra_sections=[(b".data", orig_data, 0xC0000040)],
+        )
+        pe = legacy_native.PEImage(pe_bytes)
+        notes = legacy_native.apply_timer_patches(pe, "8254")
+        self.assertTrue(any("8254 PIT restored" in n for n in notes), notes)
+        self.assertIn(legacy_native.TIMER_8254_MAGIC, pe.data)
+
+        # Make sure NONE of the existing 0x2200 bytes in .data were overwritten.
+        data_sec = pe.get_section(".data")
+        self.assertEqual(
+            bytes(pe.data[data_sec["roff"] : data_sec["roff"] + len(orig_data)]),
+            orig_data,
+        )
+        # Spinlock allocated in BSS tail (vsz grew past 0x2200)
+        self.assertGreaterEqual(data_sec["vsz"], 0x2210)
+
+        # Check Stop was redirected with JMP (not bare RET)
+        self.assertEqual(pe.data[pe.rva_to_off(stop_rva)], 0xE9)
+        self.assertEqual(pe.data[pe.rva_to_off(arm_rva)], 0xE9)
+        self.assertEqual(pe.data[pe.rva_to_off(disc_rva)], 0xE9)
+
+        # Verify Arm and Stop contain SMP spinlock `xchg` and 64-bit 0xFFFF clamp
+        cave_rva = (
+            disc_rva
+            + 5
+            + struct.unpack_from("<i", pe.data, pe.rva_to_off(disc_rva) + 1)[0]
+        )
+        cave_off = pe.rva_to_off(cave_rva)
+        md = Cs(CS_ARCH_X86, CS_MODE_64)
+        cave_bytes = bytes(pe.data[cave_off : cave_off + len(pit_payload)])
+        arm_insns = list(md.disasm(cave_bytes[pit_exports["arm"] : pit_exports["stop"]], 0))
+        arm_text = "\n".join(f"{i.mnemonic} {i.op_str}" for i in arm_insns)
+        self.assertIn("xchg", arm_text)
+        self.assertIn("0xffff", arm_text)
+        self.assertIn("0x34", arm_text)
+        self.assertIn("0x30", arm_text)
+
+        stop_insns = list(
+            md.disasm(cave_bytes[pit_exports["stop"] : pit_exports["madt_hook"]], 0)
+        )
+        stop_text = "\n".join(f"{i.mnemonic} {i.op_str}" for i in stop_insns)
+        self.assertIn("xchg", stop_text)
+        self.assertIn("0x30", stop_text)
+
+        # Execute Discover in Ring 3 to verify exact stack-built TIMER_INITIALIZATION_BLOCK
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+        mem = k32.VirtualAlloc(None, 0x20000, 0x3000, 0x40)
+        self.assertTrue(mem)
+        self.addCleanup(k32.VirtualFree, mem, 0, 0x8000)
+
+        for s in pe.sections:
+            raw = bytes(pe.data[s["roff"] : s["roff"] + s["rsz"]])
+            ctypes.memmove(mem + s["rva"], raw, len(raw))
+
+        # Wrapper: uint64_t call_disc(void *capture_buf) -> sets r15=rcx and calls disc_rva
+        wrap_rva = 0x18000
+        wrap = bytearray.fromhex("41574989cf")  # push r15; mov r15, rcx
+        wrap.extend(b"\xe8" + struct.pack("<i", disc_rva - (wrap_rva + len(wrap) + 5)))
+        wrap.extend(bytes.fromhex("415fc3"))  # pop r15; ret
+        ctypes.memmove(mem + wrap_rva, bytes(wrap), len(wrap))
+
+        cap = ctypes.create_string_buffer(0xA0)
+        run_disc = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p)(mem + wrap_rva)
+        status = run_disc(ctypes.addressof(cap))
+        self.assertEqual(status, 0)
+        ver, sz = struct.unpack_from("<II", cap.raw, 0x00)
+        self.assertEqual((ver, sz), (1, 0x90))
+        self.assertEqual(struct.unpack_from("<Q", cap.raw, 0x08)[0], mem + init_rva)
+        self.assertEqual(struct.unpack_from("<Q", cap.raw, 0x18)[0], mem + ack_rva)
+        self.assertEqual(struct.unpack_from("<Q", cap.raw, 0x20)[0], mem + arm_rva)
+        self.assertEqual(struct.unpack_from("<Q", cap.raw, 0x28)[0], mem + stop_rva)
+        self.assertEqual(struct.unpack_from("<IQ", cap.raw, 0x64), (0x10, 0x1234DE))
+        self.assertEqual(struct.unpack_from("<I", cap.raw, 0x74)[0], 0x160)
+        self.assertEqual(struct.unpack_from("<I", cap.raw, 0x88)[0], 4)
+        self.assertEqual(struct.unpack_from("<I", cap.raw, 0x90)[0], 0)  # Flags == 0
+
+        # Execute Arm for invalid modes (0, 1, 4 -> STATUS_NOT_SUPPORTED) without Ring 0 I/O
+        run_arm = ctypes.CFUNCTYPE(
+            ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint64
+        )(mem + arm_rva)
+        for bad_mode in (0, 1, 4, 99):
+            self.assertEqual(run_arm(0, bad_mode, 0x2000), 0xC00000BB)
+
+        # In the RWX test copy, NOP out `cli` (FA) and `out dx, al` (EE) inside Arm & Stop
+        # so we can execute valid modes + 64-bit clamping + spinlock release live
+        arm_start = cave_rva + pit_exports["arm"]
+        madt_start = cave_rva + pit_exports["madt_hook"]
+        patch_copy = bytearray(ctypes.string_at(mem + arm_start, madt_start - arm_start))
+        for insn in md.disasm(bytes(patch_copy), 0):
+            if insn.mnemonic in ("cli", "out"):
+                patch_copy[insn.address : insn.address + insn.size] = b"\x90" * insn.size
+        ctypes.memmove(mem + arm_start, bytes(patch_copy), len(patch_copy))
+
+        # Check spinlock at .data BSS tail starts 0 and returns to 0 after Arm & Stop
+        lock_rva = legacy_native.align_up(data_sec["rva"] + len(orig_data), 16)
+        lock_ptr = ctypes.cast(mem + lock_rva, ctypes.POINTER(ctypes.c_uint32))
+        self.assertEqual(lock_ptr[0], 0)
+        for mode in (2, 3):
+            for ticks in (0, 1, 0x4A9, 0x4890, 0xFFFF, 0x10000, 0x10001, 0x100000005):
+                self.assertEqual(run_arm(0, mode, ticks), 0)
+                self.assertEqual(lock_ptr[0], 0)
+        run_stop = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(mem + stop_rva)
+        run_stop(0)
+        self.assertEqual(lock_ptr[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

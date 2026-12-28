@@ -33,6 +33,9 @@ UD_24H2_BIN = b""
 POPCNT_CORE_BIN = b""
 SSE_CORES_BIN = b""
 UD_SSE_EXT_BIN = b""
+PIT8254_BIN = b""
+PIT8254_FIXUPS: list[dict[str, Any]] = []
+PIT8254_EXPORTS: dict[str, int] = {}
 TIMER_8254_MAGIC = b"WINPOPBIT_8254!"
 
 
@@ -97,6 +100,17 @@ class RuntimePatchTable:
                 out.extend(struct.pack("<I", rva & 0xFFFFFFFF))
         out.extend(struct.pack("<H", 0))  # end-of-table terminator
         return bytes(out)
+
+
+def set_pit8254_blob(
+    payload: bytes,
+    fixups: list[dict[str, Any]],
+    exports: dict[str, int],
+) -> None:
+    global PIT8254_BIN, PIT8254_FIXUPS, PIT8254_EXPORTS
+    PIT8254_BIN = bytes(payload)
+    PIT8254_FIXUPS = list(fixups)
+    PIT8254_EXPORTS = {k: int(v) for k, v in exports.items()}
 
 
 def set_runtime_blobs(
@@ -767,10 +781,20 @@ def apply_timer_patches(
         return notes
 
     if timer_mode == "8254":
-        # Restore PC/AT 8254 PIT (keeps native HLT):
-        #   - Hijacks HalpHvWatchdogDiscover -> dynamic ASLR-safe Discover stub -> HalpTimerRegister
-        #   - CFG-valid hosts: Init, Stop, Ack, Arm -> jmp ArmTimer (Mode 2, 0x4A9 floor, pushfq/cli)
+        # Restore PC/AT 8254 PIT (keeps native HLT) from `patches/asm/pit_8254_x64.s`:
+        #   - Hijacks HalpHvWatchdogDiscover -> stack-built TIMER_INITIALIZATION_BLOCK -> HalpTimerRegister
+        #   - CFG-valid hosts: Init, Ack, Arm -> jmp pit8254_arm, Stop -> jmp pit8254_stop
+        #   - SMP spinlock in `.data` BSS tail serializes all 8254 port 0x43/0x40 I/O
+        #   - Clamps 64-bit TickCount to [0x4A9, 0xFFFF]; Mode 2 (periodic) & Mode 0 (one-shot)
         #   - Skips faulty BIOS MADT Type 2 override for ISA IRQ 0 on NVIDIA 0x10DE chipsets
+        if not PIT8254_BIN or not PIT8254_EXPORTS:
+            raise RuntimeError(
+                "8254 PIT: missing assembled pit_8254_x64.s payload/exports."
+            )
+        for req_exp in ("discover", "arm", "stop", "madt_hook"):
+            if req_exp not in PIT8254_EXPORTS:
+                raise RuntimeError(f"8254 PIT: missing export '{req_exp}'.")
+
         def _pdb_off(name: str) -> int:
             r = pdb_syms.get(name)
             return pe.rva_to_off(r) if r is not None else -1
@@ -846,80 +870,7 @@ def apply_timer_patches(
         ack_rva = off_to_rva(ack_off)
         disc_rva = off_to_rva(disc_off)
 
-        data_sec = pe.get_section(".data")
-        if data_sec is None:
-            raise RuntimeError("8254 PIT: .data section not found.")
-        d_start = data_sec["roff"]
-        d_end = d_start + min(data_sec["vsz"], data_sec["rsz"])
-        desc_off = -1
-        scan = ((d_start + 0x2000 + 15) // 16) * 16
-        while scan + 0x90 <= d_end:
-            if pe.data[scan : scan + 0x90] == b"\x00" * 0x90:
-                desc_off = scan
-                break
-            scan += 16
-        if desc_off == -1:
-            raise RuntimeError("8254 PIT: no 0x90-byte zero cave found in .data.")
-        desc_rva = data_sec["rva"] + (desc_off - d_start)
-
-        cave_rva, cave_off, cave_sec = pe.find_or_alloc_exec_cave(
-            0x100 + len(TIMER_8254_MAGIC), ["fothk", "KVASCODE", ".text", "PAGELK"]
-        )
-        stub_disc_rva = cave_rva
-        stub_arm_rva = cave_rva + 0x90
-        stub_madt_rva = cave_rva + 0xD0
-
-        pe.data[init_off : init_off + 3] = bytes.fromhex("33c0c3")
-        pe.data[stop_off : stop_off + 1] = b"\xc3"
-        pe.data[ack_off : ack_off + 1] = b"\xc3"
-        pe.data[arm_off : arm_off + 5] = b"\xe9" + struct.pack(
-            "<i", stub_arm_rva - (arm_rva + 5)
-        )
-        pe.data[disc_off : disc_off + 5] = b"\xe9" + struct.pack(
-            "<i", stub_disc_rva - (disc_rva + 5)
-        )
-
-        struct.pack_into("<II", pe.data, desc_off + 0x00, 1, 0x90)
-        struct.pack_into("<IQ", pe.data, desc_off + 0x64, 0x10, 0x1234DE)
-        struct.pack_into("<IIIII", pe.data, desc_off + 0x74, 0x160, 0, 0, 0, 0)
-        struct.pack_into("<I", pe.data, desc_off + 0x88, 4)
-
-        def _lea_rip(reg_code: int, cur_rva: int, target_rva: int) -> bytes:
-            return bytes([0x48, 0x8D, 0x05 | (reg_code << 3)]) + struct.pack(
-                "<i", target_rva - (cur_rva + 7)
-            )
-
-        dc = bytearray()
-        cur = stub_disc_rva
-
-        def _emit(b: bytes) -> None:
-            nonlocal cur
-            dc.extend(b)
-            cur += len(b)
-
-        _emit(b"\x48\x83\xec\x28")
-        _emit(_lea_rip(1, cur, desc_rva))
-        _emit(_lea_rip(0, cur, init_rva))
-        _emit(b"\x48\x89\x41\x08")
-        _emit(_lea_rip(0, cur, ack_rva))
-        _emit(b"\x48\x89\x41\x18")
-        _emit(_lea_rip(0, cur, arm_rva))
-        _emit(b"\x48\x89\x41\x20")
-        _emit(_lea_rip(0, cur, stop_rva))
-        _emit(b"\x48\x89\x41\x28")
-        _emit(b"\x33\xd2")
-        _emit(b"\xe8" + struct.pack("<i", halp_timer_reg_rva - (cur + 5)))
-        _emit(b"\x48\x83\xc4\x28\xc3")
-        assert len(dc) <= 0x90
-        pe.data[cave_off : cave_off + 0x90] = dc.ljust(0x90, b"\xcc")
-
-        arm_stub = bytes.fromhex(
-            "83ea0283fa017606b8bb0000c0c3"
-            "4181f8a9040000730641b8a9040000"
-            "9cfab034ba43000000ee418ac041c1e808ba40000000ee418ac0ee9d33c0c3"
-        )
-        pe.data[cave_off + 0x90 : cave_off + 0xD0] = arm_stub.ljust(0x40, b"\xcc")
-
+        # Locate MADT Type 2 override call site BEFORE allocating caves
         madt_call_off = -1
         p_m = tx_off
         while True:
@@ -946,6 +897,21 @@ def apply_timer_patches(
                     madt_call_off = k + 11
                     break
                 p_m = k + 1
+
+        # Reserve an unused 16-byte BSS slot in `.data` tail for the SMP spinlock
+        # (never overwrites live `.data` globals; descriptor lives on the stack).
+        lock_rva = pe.alloc_data_bss_lock()
+
+        pit_blob = bytearray(PIT8254_BIN)
+        cave_rva, cave_off, cave_sec = pe.find_or_alloc_exec_cave(
+            len(pit_blob), ["fothk", "KVASCODE", ".text", "PAGELK"]
+        )
+        stub_disc_rva = cave_rva + PIT8254_EXPORTS["discover"]
+        stub_arm_rva = cave_rva + PIT8254_EXPORTS["arm"]
+        stub_stop_rva = cave_rva + PIT8254_EXPORTS["stop"]
+        stub_madt_rva = cave_rva + PIT8254_EXPORTS["madt_hook"]
+
+        gsi_to_line_rva = cave_rva
         if madt_call_off != -1:
             madt_call_rva = off_to_rva(madt_call_off)
             gsi_to_line_rva = (
@@ -953,16 +919,54 @@ def apply_timer_patches(
                 + 5
                 + struct.unpack_from("<i", pe.data, madt_call_off + 1)[0]
             )
+
+        sym_map = {
+            "@init": init_rva,
+            "@ack": ack_rva,
+            "@arm": arm_rva,
+            "@stop": stop_rva,
+            "@register": halp_timer_reg_rva,
+            "@lock": lock_rva,
+            "@gsi_to_line": gsi_to_line_rva,
+        }
+        for fx in PIT8254_FIXUPS:
+            kind = fx.get("kind", "rel32")
+            if kind != "rel32":
+                raise RuntimeError(f"8254 PIT: unsupported fixup kind '{kind}'")
+            tgt_name = fx["target"]
+            if tgt_name not in sym_map:
+                raise RuntimeError(f"8254 PIT: unknown fixup target '{tgt_name}'")
+            pos = int(fx["offset"])
+            addend = int(fx.get("addend", 0))
+            rel = (sym_map[tgt_name] + addend) - (cave_rva + pos + 4)
+            struct.pack_into("<i", pit_blob, pos, rel)
+
+        pe.data[cave_off : cave_off + len(pit_blob)] = pit_blob
+
+        # Re-resolve file offsets in case cave allocation expanded an earlier section
+        init_off = pe.rva_to_off(init_rva)
+        stop_off = pe.rva_to_off(stop_rva)
+        arm_off = pe.rva_to_off(arm_rva)
+        ack_off = pe.rva_to_off(ack_rva)
+        disc_off = pe.rva_to_off(disc_rva)
+
+        pe.data[init_off : init_off + 3] = bytes.fromhex("33c0c3")
+        pe.data[ack_off : ack_off + 1] = b"\xc3"
+        pe.data[stop_off : stop_off + 5] = b"\xe9" + struct.pack(
+            "<i", stub_stop_rva - (stop_rva + 5)
+        )
+        pe.data[arm_off : arm_off + 5] = b"\xe9" + struct.pack(
+            "<i", stub_arm_rva - (arm_rva + 5)
+        )
+        pe.data[disc_off : disc_off + 5] = b"\xe9" + struct.pack(
+            "<i", stub_disc_rva - (disc_rva + 5)
+        )
+
+        if madt_call_off != -1:
+            madt_call_off = pe.rva_to_off(madt_call_rva)
             pe.data[madt_call_off : madt_call_off + 5] = b"\xe8" + struct.pack(
                 "<i", stub_madt_rva - (madt_call_rva + 5)
             )
-            madt_hook = bytearray.fromhex(
-                "807f0300751b52b80000008066baf80cefb2fced5a663dde107506b8010000c0c3"
-            )
-            madt_hook += b"\xe9" + struct.pack(
-                "<i", gsi_to_line_rva - (stub_madt_rva + len(madt_hook) + 5)
-            )
-            pe.data[cave_off + 0xD0 : cave_off + 0x100] = madt_hook.ljust(0x30, b"\xcc")
             notes.append(
                 f"MADT IRQ0->Inti00 skip hook (NVIDIA 0x10DE auto-detect) @ RVA 0x{madt_call_rva:08X} -> 0x{stub_madt_rva:08X}"
             )
@@ -970,11 +974,8 @@ def apply_timer_patches(
             notes.append("[WARN] MADT Type 2 override site not found")
 
         notes.append(
-            f"8254 PIT restored (Caps=0x160, Mode2+CLI): Discover 0x{disc_rva:08X} -> 0x{stub_disc_rva:08X} ({cave_sec}), "
-            f"Desc .data 0x{desc_rva:08X}, Arm 0x{arm_rva:08X} -> 0x{stub_arm_rva:08X}"
-        )
-        pe.data[cave_off + 0x100 : cave_off + 0x100 + len(TIMER_8254_MAGIC)] = (
-            TIMER_8254_MAGIC
+            f"8254 PIT restored (Caps=0x160, Mode2/Mode0+SMP lock): Discover 0x{disc_rva:08X} -> 0x{stub_disc_rva:08X} ({cave_sec}), "
+            f"Lock .data BSS 0x{lock_rva:08X}, Arm 0x{arm_rva:08X} -> 0x{stub_arm_rva:08X}, Stop 0x{stop_rva:08X} -> 0x{stub_stop_rva:08X}"
         )
         return notes
 

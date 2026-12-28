@@ -25,7 +25,7 @@
 ##### `legacy_24h2` — Install the unified Win11 24H2..27H2 CPUID-gated CPU & timer bundle (`option: patch_legacy_24h2`, default `true`)
 
 - **Applies:** Windows 11 24H2 / 25H2 / 26H2 / 27H2 x64 (AMD K10, Core 2, VIA U3xxx, early Athlon 64, Pentium 4 Prescott)
-- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s), [`patches/asm/legacy24h2_shim_x64.s`](../patches/asm/legacy24h2_shim_x64.s), [`patches/asm/ud_handler_24h2_x64.s`](../patches/asm/ud_handler_24h2_x64.s), [`patches/asm/popcnt_core_x64.s`](../patches/asm/popcnt_core_x64.s), [`patches/asm/sse_cores_x64.s`](../patches/asm/sse_cores_x64.s), [`patches/asm/ud_handler_sse_ext_x64.s`](../patches/asm/ud_handler_sse_ext_x64.s)
+- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s), [`patches/asm/legacy24h2_shim_x64.s`](../patches/asm/legacy24h2_shim_x64.s), [`patches/asm/ud_handler_24h2_x64.s`](../patches/asm/ud_handler_24h2_x64.s), [`patches/asm/popcnt_core_x64.s`](../patches/asm/popcnt_core_x64.s), [`patches/asm/sse_cores_x64.s`](../patches/asm/sse_cores_x64.s), [`patches/asm/ud_handler_sse_ext_x64.s`](../patches/asm/ud_handler_sse_ext_x64.s), [`patches/asm/pit_8254_x64.s`](../patches/asm/pit_8254_x64.s)
 
 Unified Windows 11 24H2+ kernel patcher covering AMD K10, Core 2, VIA U3xxx,
 early Athlon 64, and Pentium 4 Prescott in one build:
@@ -911,22 +911,25 @@ and -O patch_rdrand=false. Pass -O runtime_cpuid=false for static patching.
 
 ##### `timer_patches` — Apply the selected legacy timer / chipset workaround (`option: patch_timer`, default `true`)
 
-- **Applies:** Windows 11 24H2..26H2 x64 (27H2 timer layer also covered)
+- **Applies:** Windows 11 24H2..27H2 x64
+- **Assembly source:** [`patches/asm/pit_8254_x64.s`](../patches/asm/pit_8254_x64.s)
 
 This is the timer companion of the legacy CPU patcher.  Select the mode with
 `-O timer=...`:
 
   * 8254        (default for this spec) restore the PC/AT 8254 PIT as the
-                timer source: hook HalpHvWatchdogDiscover, replace the
-                timer callbacks with a Mode-2 rate-generator arm stub, and
+                timer source: hook HalpHvWatchdogDiscover (building the
+                TIMER_INITIALIZATION_BLOCK on the stack), replace Arm/Stop
+                with SMP-spinlock-serialized Mode 2 (periodic) / Mode 0
+                (one-shot) stubs with 64-bit [0x4A9, 0xFFFF] clamping, and
                 skip the faulty nForce MADT IRQ0->GSI2 override.
   * hpet        un-blacklist NVIDIA nForce HPET in HalpHpetDiscover.
   * apic        force HalpApicTimerIsInvariant to return TRUE.
   * apic-nohlt  same as apic, and also turn the idle HLT paths into NOPs.
   * none        skip all timer patches.
 
-The 8254 path writes descriptor bytes to .data and a non-paged executable
-trampoline into an existing cave (or adds a fresh non-paged section).  Only
+The 8254 path reserves a 16-byte spinlock slot at the `.data` BSS tail (never
+overwriting live `.data` globals) and writes a non-paged executable cave. Only
 use 8254 on machines that actually lack a usable HPET / invariant APIC timer.
 
 #### `ntoskrnl.prefetchw` (legacy alias: `kernel_prefetchw`) — Windows NT Kernel — Runtime CPUID-Gated PREFETCHW Neutralisation

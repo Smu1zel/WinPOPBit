@@ -1288,6 +1288,19 @@ def apply_timer_patches_op(
     if mode == "8254" and legacy_native.TIMER_8254_MAGIC in img.data:
         return ("already_patched", "8254 PIT restoration marker already present.")
 
+    if mode == "8254":
+        if "pit8254_payload" not in params or "pit8254_exports" not in params:
+            return ("error", "8254 timer op missing pit8254_payload/pit8254_exports.")
+        try:
+            pit_payload = parse_byte_block(params["pit8254_payload"])
+        except Exception as exc:  # noqa: BLE001
+            return ("error", f"8254 PIT payload parse failed: {exc}")
+        legacy_native.set_pit8254_blob(
+            pit_payload,
+            list(params.get("pit8254_fixups", [])),
+            dict(params["pit8254_exports"]),
+        )
+
     pe = legacy_native.PEImage(img.data)
     syms: dict[str, int] = {}
     if _opt_bool(options, "use_symbols", True):
@@ -1433,6 +1446,22 @@ def apply_legacy_24h2_op(
             if off is not None:
                 img.data[off + 1] = 0x1F
                 img.data[off + 2] &= 0xC7
+
+    if timer == "8254":
+        if "pit8254_payload" not in params or "pit8254_exports" not in params:
+            return (
+                "error",
+                "legacy_24h2 timer=8254 missing pit8254_payload/pit8254_exports.",
+            )
+        try:
+            pit_payload = parse_byte_block(params["pit8254_payload"])
+        except Exception as exc:  # noqa: BLE001
+            return ("error", f"8254 PIT payload parse failed: {exc}")
+        legacy_native.set_pit8254_blob(
+            pit_payload,
+            list(params.get("pit8254_fixups", [])),
+            dict(params["pit8254_exports"]),
+        )
 
     # Put the staleness marker after the 24H2 #UD handler (unreachable bytes).
     legacy_native.set_runtime_blobs(

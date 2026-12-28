@@ -12,7 +12,7 @@ title    = "Install the unified Win11 24H2..27H2 CPUID-gated CPU & timer bundle"
 option   = "patch_legacy_24h2"
 enabled  = true
 required = false
-source   = "patches/asm/cpuid_patch_dispatcher_x64.s, patches/asm/legacy24h2_shim_x64.s, patches/asm/ud_handler_24h2_x64.s, patches/asm/popcnt_core_x64.s, patches/asm/sse_cores_x64.s, patches/asm/ud_handler_sse_ext_x64.s"
+source   = "patches/asm/cpuid_patch_dispatcher_x64.s, patches/asm/legacy24h2_shim_x64.s, patches/asm/ud_handler_24h2_x64.s, patches/asm/popcnt_core_x64.s, patches/asm/sse_cores_x64.s, patches/asm/ud_handler_sse_ext_x64.s, patches/asm/pit_8254_x64.s"
 applies  = "Windows 11 24H2 / 25H2 / 26H2 / 27H2 x64 (AMD K10, Core 2, VIA U3xxx, early Athlon 64, Pentium 4 Prescott)"
 why = """
 Unified Windows 11 24H2+ kernel patcher covering AMD K10, Core 2, VIA U3xxx,
@@ -636,4 +636,44 @@ ud_sse_ext_payload = """
   BA 37 B7 79 B9 B4 DC 8B 4D 47 8C 98 4E C4 E7 6A
   A5 A0 2D BE A6 23 46 4C 52 D0 16 5F 51 53 7D AD
 """
+# END GENERATED
+# @popf-asm: patches/asm/pit_8254_x64.s arch=64 key=pit8254_payload fixups=true fixups_key=pit8254_fixups exports=true exports_key=pit8254_exports
+# BEGIN GENERATED
+pit8254_payload = """
+  57 48 81 EC B0 00 00 00 48 8D 7C 24 20 31 C0 B9
+  12 00 00 00 FC F3 48 AB 48 8D 4C 24 20 C7 01 01
+  00 00 00 C7 41 04 90 00 00 00 48 8D 05 00 00 00
+  00 48 89 41 08 48 8D 05 00 00 00 00 48 89 41 18
+  48 8D 05 00 00 00 00 48 89 41 20 48 8D 05 00 00
+  00 00 48 89 41 28 C7 41 64 10 00 00 00 48 C7 41
+  68 DE 34 12 00 C7 41 74 60 01 00 00 C7 81 88 00
+  00 00 04 00 00 00 31 D2 E8 00 00 00 00 31 C0 48
+  81 C4 B0 00 00 00 5F C3 0F 1F 84 00 00 00 00 00
+  83 FA 02 74 0B 83 FA 03 74 0B B8 BB 00 00 C0 C3
+  41 B1 34 EB 03 41 B1 30 49 81 F8 A9 04 00 00 73
+  08 41 B8 A9 04 00 00 EB 0F 49 81 F8 FF FF 00 00
+  76 06 41 B8 FF FF 00 00 9C FA 4C 8D 15 00 00 00
+  00 B8 01 00 00 00 41 87 02 85 C0 74 0A F3 90 41
+  83 3A 00 75 F8 EB EA 44 88 C8 BA 43 00 00 00 EE
+  44 88 C0 41 C1 E8 08 BA 40 00 00 00 EE 44 88 C0
+  EE 41 C7 02 00 00 00 00 9D 31 C0 C3 0F 1F 40 00
+  9C FA 4C 8D 15 00 00 00 00 B8 01 00 00 00 41 87
+  02 85 C0 74 0A F3 90 41 83 3A 00 75 F8 EB EA B0
+  30 BA 43 00 00 00 EE 41 C7 02 00 00 00 00 9D C3
+  80 7F 03 00 75 1E 52 9C FA B8 00 00 00 80 66 BA
+  F8 0C EF B2 FC ED 9D 5A 66 3D DE 10 75 06 B8 01
+  00 00 C0 C3 E9 00 00 00 00 57 49 4E 50 4F 50 42
+  49 54 5F 38 32 35 34 21
+"""
+pit8254_fixups = [
+  { offset = 0x2D, kind = "rel32", target = "@init" },
+  { offset = 0x38, kind = "rel32", target = "@ack" },
+  { offset = 0x43, kind = "rel32", target = "@arm" },
+  { offset = 0x4E, kind = "rel32", target = "@stop" },
+  { offset = 0x79, kind = "rel32", target = "@register" },
+  { offset = 0xCD, kind = "rel32", target = "@lock" },
+  { offset = 0x115, kind = "rel32", target = "@lock" },
+  { offset = 0x165, kind = "rel32", target = "@gsi_to_line" },
+]
+pit8254_exports = { arm = 0x90, discover = 0x0, madt_hook = 0x140, stop = 0x110 }
 # END GENERATED
