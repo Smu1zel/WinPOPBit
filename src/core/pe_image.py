@@ -521,6 +521,9 @@ class PEImage:
         *,
         padding_bytes: tuple[int, ...] = (0x00,),
         section_priority: Callable[[str], int] | None = None,
+        required_characteristics: int = 0,
+        forbidden_characteristics: int = 0,
+        excluded_sections: tuple[str, ...] = (),
     ) -> tuple[Any, int, int, str] | None:
         """
         Finds a 16-byte-aligned code cave of at least `needed` bytes at the tail
@@ -545,6 +548,10 @@ class PEImage:
             ):
                 continue
             name = sec.Name.decode("latin1", errors="ignore").rstrip("\x00")
+            if chars & required_characteristics != required_characteristics:
+                continue
+            if chars & forbidden_characteristics or name in excluded_sections:
+                continue
             candidates.append((section_priority(name), name, sec))
 
         candidates.sort(key=lambda item: item[0])

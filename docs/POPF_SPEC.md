@@ -39,6 +39,7 @@ targets           = ["Windows/System32/ntoskrnl.exe"]
 require_any_match = false                     # Fail if 0 rules match (optional)
 allow_skip        = false                     # Treat 0 matches as skip (optional)
 strict_checksum   = true                      # Fail if PE CheckSum update fails
+requires_engine   = ["call_caves_v1", "bounded_exec_caves_v1"] # Optional capability gate
 ```
 
 ### Patch Rules (`[patch.<rule_name>]`)
@@ -61,7 +62,7 @@ Every rule MUST provide `title` and `why`, plus at least one locator (`find`,
 | `follow_rel32` | Follow a 4-byte relative branch mark into a cold block before patching |
 | `anchor` | PE-structural anchor: `entrypoint`, `export` (with optional `require_export`/`forbid_export`), `string_xref` (`func_entry`/`func_body` + `caller_has`/`caller_not_has`), or `bytes_anchor` (`lookback` nearest-before) |
 | `write`, `nop`, `bit_and`, `bit_or`, `strip_reloc`, `stub` | Concrete byte mutations applied to captured `@mark[...]` spans or anchors |
-| `cave`, `detour` | Executable code-cave allocation, symbolic fixups (`rel32`, `rva32`, `delta32`), and `E9` detour installation |
+| `cave`, `detour` | Executable code-cave allocation, symbolic fixups (`rel32`, `rva32`, `delta32`), and `E9` or opt-in `E8` detour installation |
 | `op`, `params` | Built-in algorithmic engine operation (e.g. `clear_table_bit63`, `setupplatform_bcd_hook`) |
 | `include_popf` | Compose another `.popf` file relative to the current file |
 
@@ -119,6 +120,49 @@ Workflow:
 python scripts/popf_asm.py --update   # Re-assemble .s files and refresh .popf blocks
 python scripts/popf_asm.py --check    # CI gate: fails on any byte or fixup mismatch
 ```
+
+### CALL caves and bounded allocation
+
+An optional top-level `requires_engine` string array names required engine
+capabilities. The loader rejects unsupported capabilities before execution.
+Older loaders reject this new header key. Specs using the following extensions
+must ship with the corresponding loader, engine and PE-image implementation.
+
+`detour.kind = "jmp"` is the existing default. `kind = "call"` requires
+`call_caves_v1`, a five-byte `@hook` span, `len = 5`, a nonempty `cave.magic`,
+and an explicit `verify_patched` pattern. It installs an `E8 rel32` call;
+the payload is responsible for its ABI, ordinary return and any original
+callee semantics. The engine does not infer stack or instruction boundaries.
+The experimental CPU-vendor payloads are leaf routines replacing reviewed
+five-byte calls or immediate loads.
+
+CALL rules may include `write.<mark>` companion replacements in the same
+matched context. Every mark must exist, have exactly the replacement length,
+and be disjoint from the hook and all other companion spans. These checks
+run before the rule writes bytes. Include every companion replacement in
+`verify_patched` so idempotency validates the complete context.
+
+Every CALL-cave fixup target must be pinned by an entry in
+`cave.expected_targets = [{ target = "$FOLLOW_REL32(@original)", rva = 0x1234 }]`.
+Its target names must exactly cover the fixup targets. Initial installation
+checks the resolved original targets; idempotency checks the actual installed
+fixup destinations, payload bytes, marker, unique call site and executable
+mapping. A damaged or missing marker does not fall back to accepting an
+unverified CALL destination.
+
+With `bounded_exec_caves_v1`, `alloc = "find_exec_cave"` accepts:
+
+```toml
+required_characteristics = 0x68000020 # CODE | EXECUTE | READ | NOT_PAGED
+forbidden_characteristics = 0x80000000 # WRITE
+excluded_sections = ["INITKDBG", "KVASCODE", "RETPOL", "TRACESUP"]
+```
+
+The allocator still excludes discardable sections, uses aligned verified
+padding after the existing VirtualSize, and refuses if no suitable space
+exists. This mode does not append a section. Updating VirtualSize also updates
+the in-memory section object, so subsequent caves cannot reuse the first
+payload's space. Existing specs without these filters retain their defaults.
 
 ---
 

@@ -38,6 +38,7 @@ _ALLOWED_TOP_KEYS = frozenset(
         "require_any_match",
         "allow_skip",
         "strict_checksum",
+        "requires_engine",
         "patch",
     }
 )
@@ -339,6 +340,20 @@ def load_popf(path: str | Path) -> PopfSpec:
         raise PopfValidationError(
             f"{p.name}: unsupported popf_version {ver!r} (expected {SUPPORTED_POPF_VERSION})"
         )
+
+    required_features = raw.get("requires_engine", [])
+    if not isinstance(required_features, list) or not all(
+        isinstance(feature, str) and feature for feature in required_features
+    ):
+        raise PopfValidationError(f"{p.name}: requires_engine must be a list of feature names")
+    if required_features:
+        try:
+            from .engine import ENGINE_FEATURES
+        except ImportError as exc:
+            raise PopfValidationError(f"{p.name}: engine does not support required feature negotiation") from exc
+        missing = set(required_features) - ENGINE_FEATURES
+        if missing:
+            raise PopfValidationError(f"{p.name}: unsupported engine feature(s): {sorted(missing)}")
 
     for req_str in ("id", "title", "summary"):
         val = raw.get(req_str)
