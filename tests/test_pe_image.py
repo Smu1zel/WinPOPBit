@@ -251,6 +251,36 @@ class TestPEImage(unittest.TestCase):
             self.assertEqual(va_wpop, 0x603000)
         _assert_mi_verify(raw2)
 
+    def test_consecutive_find_exec_caves_do_not_overlap(self):
+        """Regression test: bump_section_vsize must update in-memory Misc_VirtualSize."""
+        raw = _make_minimal_x64_pe(text_vsize=0x20, text_raw_size=0x400)
+        with PEImage(raw, fast_load=True) as img:
+            c1 = img.find_exec_cave(32)
+            self.assertIsNotNone(c1)
+            sec1, off1, rva1, _ = c1
+            img.write_cave(sec1, off1, b"\xCC" * 32)
+
+            c2 = img.find_exec_cave(32)
+            self.assertIsNotNone(c2)
+            sec2, off2, rva2, _ = c2
+            self.assertGreaterEqual(rva2, rva1 + 32)
+            img.write_cave(sec2, off2, b"\x90" * 32)
+            self.assertEqual(bytes(img.data[off1 : off1 + 32]), b"\xCC" * 32)
+            self.assertEqual(bytes(img.data[off2 : off2 + 32]), b"\x90" * 32)
+
+    def test_reload_clears_cached_metadata(self):
+        raw = _make_minimal_x64_pe()
+        with PEImage(raw, fast_load=True) as img:
+            _ = img.pdata_ranges()
+            _ = img.exports()
+            self.assertIsNotNone(img._pdata_ranges)
+            self.assertTrue(img._exports_parsed)
+            img.reload()
+            self.assertIsNone(img._pdata_ranges)
+            self.assertIsNone(img._pdata_starts)
+            self.assertIsNone(img._x64_lea_index)
+            self.assertFalse(img._exports_parsed)
+
 
 if __name__ == "__main__":
     unittest.main()

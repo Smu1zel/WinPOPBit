@@ -72,12 +72,27 @@ cx16_tramp:
 83: add  r11d, 4
 84: add  qword ptr [rsp+0x20], r11
     jmp  6f
-87: cmp  byte ptr [r8], 0x9F
+87: mov  r9d, 15
+89: dec  r9d
+    # LAHF/SAHF ignore operand/address-size overrides (66/67) within the
+    # 15-byte x86 instruction limit; keep saved RIP intact on fallback.
+    cmp  byte ptr [r8], 0x66
+    je   90f
+    cmp  byte ptr [r8], 0x67
+    je   90f
+    cmp  byte ptr [r8], 0x9F
     je   88f
     cmp  byte ptr [r8], 0x9E
     jne  9f
 88: jmp  __popf_sym_lahf
-6:  mov  r9, qword ptr [rsp+0x28]
+90: inc  r8
+    test r9d, r9d
+    jnz  89b
+    jmp  9f
+6:  cli
+    # Consume the fault's automatic RF so the next instruction's breakpoint fires.
+    and  dword ptr [rsp+0x30], ~0x10000
+    mov  r9, qword ptr [rsp+0x28]
     test r9b, 3
     jz   85f
     swapgs
@@ -85,7 +100,14 @@ cx16_tramp:
     pop  r10
     pop  r9
     pop  r8
-    iretq
+    # If saved TF was set, arm live TF for IRET itself so hardware delivers
+    # #DB immediately at the completed instruction's next RIP with DR6.BS.
+    test dword ptr [rsp+0x10], 0x100
+    jz   86f
+    pushfq
+    or   qword ptr [rsp], 0x100
+    popfq
+86: iretq
 9:  mov  r10, qword ptr [rsp+0x28]
     test r10b, 3
     jz   7f

@@ -18,7 +18,14 @@ class Image(PEImage):
             PointerToRawData=0, SizeOfRawData=0x300, VirtualAddress=0x1000,
             Misc_VirtualSize=0x100, get_file_offset=lambda: 0,
         )])
+        struct.pack_into("<I", self.data, 8, 0x100)
+        self.reload_count = 0
         self.data[0x20:0x29] = b"\xaa\xe8\x01\x02\x03\x04\xbb\x75\xcc"
+
+    def reload(self):
+        # This test double models one section header, not a complete PE file.
+        self.pe.sections[0].Misc_VirtualSize = struct.unpack_from("<I", self.data, 8)[0]
+        self.reload_count += 1
 
     def offset_to_rva(self, offset):
         return offset + 0x1000
@@ -47,6 +54,23 @@ def apply(image, patch):
 
 
 class CallCaveTests(unittest.TestCase):
+    def test_failed_later_rule_restores_call_cave_and_section_size(self):
+        image = Image()
+        before = bytes(image.data)
+        spec = PopfSpec(path=Path("unit.popf"), popf_version=1, id="unit",
+                        title="unit", summary="unit", targets=(),
+                        rules=[rule(), PatchRule(name="missing", title="Missing site",
+                            why="Exercise rollback after a successful cave allocation.",
+                            find="DE AD BE EF", write="00 00 00 00", required=True)])
+        result = apply_popf_to_image(image, spec, verbose=False)
+        self.assertTrue(result.failed)
+        self.assertEqual(bytes(image.data), before)
+        self.assertEqual(image.pe.sections[0].Misc_VirtualSize, 0x100)
+        self.assertEqual(image.reload_count, 1)
+        self.assertFalse(apply(image, rule()).failed)
+        destination = 0x26 + struct.unpack_from("<i", image.data, 0x22)[0]
+        self.assertEqual(destination, 0x100)
+
     def test_call_and_companion_are_installed_and_idempotent(self):
         image = Image()
         result = apply(image, rule())

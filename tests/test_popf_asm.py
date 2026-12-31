@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from scripts import popf_asm
+from src.core.legacy_native import SSE_CORE_OFFS
 from src.core.ops import apply_cave_fixups
 from src.patchers import PATCHER_REGISTRY
 
@@ -19,6 +20,10 @@ class TestPopfAsm(unittest.TestCase):
     def test_all_popf_asm_blocks_match_sources(self):
         rc = popf_asm.main(["--check", str(ROOT / "patches")])
         self.assertEqual(rc, 0)
+
+    def test_sse_core_offsets_match_source_labels(self):
+        res = popf_asm.assemble_s_file(ROOT / "patches" / "asm" / "sse_cores_x64.s")
+        self.assertEqual(res.exports, SSE_CORE_OFFS)
 
     def test_check_detects_tampered_payload_byte(self):
         as_exe, objcopy_exe = popf_asm.find_binutils()

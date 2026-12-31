@@ -305,7 +305,55 @@ def install_runtime_cpuid_dispatcher(
 # ---------------------------------------------------------------------------
 # Capstone-verified PREFETCHW discovery & neutralisation
 # ---------------------------------------------------------------------------
-def find_verified_prefetchw_rvas(img: PEImage) -> tuple[list[int], int]:
+def _dispatcher_entrypoints(
+    img: PEImage, params: dict[str, Any] | None = None
+) -> list[int]:
+    """Follow installed CPUID dispatchers from AddressOfEntryPoint to expose original code anchors."""
+    anchors: list[int] = []
+    seen: set[int] = set()
+    params = params or {}
+    template = parse_byte_block(params.get("dispatcher_payload", ""))
+    fixups = list(params.get("dispatcher_fixups", []))
+    next_fixups = [
+        f
+        for f in fixups
+        if f.get("target") == "@orig_ep" and f.get("kind", "rel32") == "rel32"
+    ]
+    secs = _sections(img)
+    current = img.entrypoint_rva()
+    for _ in range(64):
+        if current in seen:
+            break
+        seen.add(current)
+        anchors.append(current)
+        if len(next_fixups) != 1 or not template:
+            break
+        off = _rva_to_off(secs, current)
+        if off is None or off + len(template) > len(img.data):
+            break
+        sec = _section_for_rva(secs, current)
+        if sec is None or not (sec["chars"] & IMAGE_SCN_MEM_EXECUTE):
+            break
+        code = bytearray(img.data[off : off + len(template)])
+        expected = bytearray(template)
+        valid_fixups = True
+        for fixup in fixups:
+            pos = int(fixup["offset"])
+            if pos < 0 or pos + 4 > len(template):
+                valid_fixups = False
+                break
+            code[pos : pos + 4] = b"\x00\x00\x00\x00"
+            expected[pos : pos + 4] = b"\x00\x00\x00\x00"
+        if not valid_fixups or code != expected:
+            break
+        pos = int(next_fixups[0]["offset"])
+        current = (current + pos + 4 + struct.unpack_from("<i", img.data, off + pos)[0]) & 0xFFFFFFFF
+    return anchors
+
+
+def find_verified_prefetchw_rvas(
+    img: PEImage, params: dict[str, Any] | None = None
+) -> tuple[list[int], int]:
     """Returns `(verified_0f0d_rvas, total_raw_candidates)` using Capstone recursive disassembly.
 
     Capstone is required. Handles both bare `0F 0D /1` and REX-prefixed
@@ -341,7 +389,7 @@ def find_verified_prefetchw_rvas(img: PEImage) -> tuple[list[int], int]:
     visited = bytearray(len(data))
     verified_rvas: set[int] = set()
 
-    entries = {img.entrypoint_rva()}
+    entries = set(_dispatcher_entrypoints(img, params))
     entries.update(img.exports().values())
     entries.update(r[0] for r in img.pdata_ranges())
 
@@ -402,9 +450,10 @@ def neutralize_prefetchw(
 
     Modes (via `-O prefetchw=...` or `-O mode=...`):
       - `auto`  (default): installs the boot-time runtime CPUID dispatcher so
-        CPUs with native PREFETCHW (`CPUID.80000001h:ECX[8] == 1`, e.g. AMD K10)
-        execute native PREFETCHW with zero rewrites, while CPUs lacking it
-        rewrite all verified sites to `0F 1F /0` at entry point.
+        CPUs with native PREFETCHW (`CPUID.80000001h:ECX[8] == 1` or 3DNow!
+        `EDX[31] == 1`, e.g. AMD K8/K10+) execute native PREFETCHW with zero
+        rewrites, while early EM64T CPUs lacking it rewrite all verified sites
+        to `0F 1F /0` at entry point.
       - `force`: rewrites all verified PREFETCHW sites statically to `0F 1F /0`.
       - `none`:  skips the PREFETCHW pass completely.
     """
@@ -430,7 +479,7 @@ def neutralize_prefetchw(
         )
 
     try:
-        verified, raw_count = find_verified_prefetchw_rvas(img)
+        verified, raw_count = find_verified_prefetchw_rvas(img, params)
     except ImportError:
         return (
             "error",
@@ -463,7 +512,7 @@ def neutralize_prefetchw(
             "patched",
             f"Installed runtime CPUID-gated PREFETCHW dispatcher in {info} @ RVA 0x{cave_rva:X} "
             f"covering {len(verified)} verified site(s){skipped_note} "
-            "(disabled automatically when CPUID.80000001h:ECX[8] == 1).",
+            "(disabled automatically when CPUID.80000001h:ECX[8] or EDX[31] == 1).",
         )
 
     secs = _sections(img)
@@ -980,40 +1029,63 @@ def _find_lock_slot(img: PEImage, secs: list[dict[str, Any]]) -> int | None:
     return best[0] if best else None
 
 
-def _scan_cx16_sites(img: PEImage, secs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    sites = []
-    for s in _exec_sections(secs):
-        blob = bytes(img.data[s["raw"] : s["raw"] + s["rawsize"]])
-        i = 0
-        while i < len(blob) - 10:
-            j = blob.find(b"\xf0", i)
-            if j < 0:
+def _scan_cx16_sites(
+    img: PEImage, secs: list[dict[str, Any]], anchors: list[int] | None = None
+) -> list[dict[str, Any]]:
+    """Discover reached `lock cmpxchg16b` instructions via Capstone recursive disassembly."""
+    from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+    from capstone.x86 import X86_OP_IMM, X86_OP_MEM
+
+    decoder = Cs(CS_ARCH_X86, CS_MODE_64)
+    decoder.detail = True
+    work = [img.entrypoint_rva(), *img.exports().values(), *(anchors or [])]
+    work.extend(begin for begin, _ in img.pdata_ranges())
+    visited = bytearray(len(img.data))
+    sites: dict[int, dict[str, Any]] = {}
+    while work:
+        rva = work.pop()
+        sec = _section_for_rva(secs, rva)
+        if sec is None or not (sec["chars"] & IMAGE_SCN_MEM_EXECUTE):
+            continue
+        if sec["name"] in (".udshim", ".wpop", ".p4c"):
+            continue
+        off = _rva_to_off(secs, rva)
+        if off is None or off >= len(img.data) or visited[off]:
+            continue
+        bounds = img.find_pdata_func(rva)
+        end = min(bounds[1] if bounds else rva + 0x2000, sec["va"] + sec["rawsize"])
+        if end <= rva:
+            continue
+        for insn in decoder.disasm(bytes(img.data[off : off + (end - rva)]), rva):
+            insn_off = off + (insn.address - rva)
+            if insn_off >= len(visited) or visited[insn_off]:
                 break
-            i = j + 1
-            if blob[j + 1] not in (0x48, 0x49, 0x4C, 0x4D):
-                continue
-            if blob[j + 2] != 0x0F or blob[j + 3] != 0xC7:
-                continue
-            modrm = blob[j + 4]
-            mod, reg, rm = modrm >> 6, (modrm >> 3) & 7, modrm & 7
-            if reg != 1:
-                continue
-            base = REGS[rm | ((blob[j + 1] & 1) << 3)]
-            ln, disp = 5, 0
-            if mod == 0 and rm == 5:
-                continue
-            if mod == 1:
-                disp = blob[j + 5] if blob[j + 5] < 0x80 else blob[j + 5] - 0x100
-                ln = 6
-            elif mod == 2:
-                disp = int.from_bytes(blob[j + 5 : j + 9], "little", signed=True)
-                ln = 9
-            elif mod == 0 and rm == 4:
-                continue
-            form = FORMS.get((base, disp))
-            if form:
-                sites.append({"rva": s["va"] + j, "form": form, "len": ln})
-    return sites
+            visited[insn_off] = 1
+            if "cmpxchg16b" in insn.mnemonic and bytes(insn.bytes).startswith(b"\xf0"):
+                if insn.operands and insn.operands[0].type == X86_OP_MEM:
+                    mem = insn.operands[0].mem
+                    base_name = insn.reg_name(mem.base) if mem.base else None
+                    form = FORMS.get((base_name, mem.disp))
+                    if (
+                        not mem.index
+                        and not mem.segment
+                        and form in SITE_LEN
+                        and insn.size == SITE_LEN[form]
+                    ):
+                        sites[insn.address] = {
+                            "rva": insn.address,
+                            "form": form,
+                            "len": insn.size,
+                        }
+            mn = insn.mnemonic
+            if mn in ("ret", "int3", "ud2", "hlt", "iret", "iretq"):
+                break
+            if mn.startswith("j") or mn == "call":
+                if insn.operands and insn.operands[0].type == X86_OP_IMM:
+                    work.append(insn.operands[0].imm)
+                if mn == "jmp":
+                    break
+    return [sites[k] for k in sorted(sites)]
 
 
 def _parse_sites_option(value: Any) -> list[dict[str, Any]]:
@@ -1071,7 +1143,20 @@ def patch_cx16_emulation(
     handler_back = _opt_int(options, "handler_back", handler_rva + 5)
 
     secs = _sections(img)
-    sites = _parse_sites_option(options.get("sites")) or _scan_cx16_sites(img, secs)
+    handler_off = _rva_to_off(secs, handler_rva)
+    if (
+        handler_off is None
+        or bytes(img.data[handler_off : handler_off + 5]) != bytes.fromhex("4883ec0855")
+    ):
+        return ("error", "#UD prologue does not match expected 4883ec0855 fallback.")
+    try:
+        sites = _parse_sites_option(options.get("sites")) or _scan_cx16_sites(
+            img,
+            secs,
+            [handler_rva, *syms.values(), *_dispatcher_entrypoints(img, params)],
+        )
+    except ImportError:
+        return ("error", "Capstone is required for verified CX16 discovery (`pip install capstone`).")
     lock_rva = _opt_int(options, "lock_rva")
     if lock_rva is None:
         lock_rva = _find_lock_slot(img, secs)
@@ -1203,6 +1288,19 @@ def apply_timer_patches_op(
     if mode == "8254" and legacy_native.TIMER_8254_MAGIC in img.data:
         return ("already_patched", "8254 PIT restoration marker already present.")
 
+    if mode == "8254":
+        if "pit8254_payload" not in params or "pit8254_exports" not in params:
+            return ("error", "8254 timer op missing pit8254_payload/pit8254_exports.")
+        try:
+            pit_payload = parse_byte_block(params["pit8254_payload"])
+        except Exception as exc:  # noqa: BLE001
+            return ("error", f"8254 PIT payload parse failed: {exc}")
+        legacy_native.set_pit8254_blob(
+            pit_payload,
+            list(params.get("pit8254_fixups", [])),
+            dict(params["pit8254_exports"]),
+        )
+
     pe = legacy_native.PEImage(img.data)
     syms: dict[str, int] = {}
     if _opt_bool(options, "use_symbols", True):
@@ -1245,7 +1343,7 @@ def apply_legacy_24h2_op(
         "ud24_payload",
         "popcnt_core_payload",
         "sse_cores_payload",
-        "ud27_ext_payload",
+        "ud_sse_ext_payload",
     )
     missing_params = [key for key in required if key not in params]
     if missing_params:
@@ -1258,10 +1356,10 @@ def apply_legacy_24h2_op(
         ud24 = parse_byte_block(params["ud24_payload"])
         popcnt_core = parse_byte_block(params["popcnt_core_payload"])
         sse_cores = parse_byte_block(params["sse_cores_payload"])
-        ud27_ext = parse_byte_block(params["ud27_ext_payload"])
+        ud_sse_ext = parse_byte_block(params["ud_sse_ext_payload"])
     except Exception as exc:  # noqa: BLE001
         return ("error", f"legacy_24h2 payload parse failed: {exc}")
-    if not shim or not ud24 or not popcnt_core or not sse_cores or not ud27_ext:
+    if not shim or not ud24 or not popcnt_core or not sse_cores or not ud_sse_ext:
         return ("error", "legacy_24h2 payloads must be non-empty.")
 
     pe_probe = legacy_native.PEImage(img.data)
@@ -1322,8 +1420,8 @@ def apply_legacy_24h2_op(
         "lahf": ("lahf" in feats or "lahf_lm" in feats),
         "prefetchw": pw_mode != "none",
         "popcnt": ("popcnt" in feats or "sse4.2" in feats),
-        "ssse3": ("ssse3" in feats) and is_27h2,
-        "sse41": ("sse4.1" in feats or "sse41" in feats) and is_27h2,
+        "ssse3": "ssse3" in feats,
+        "sse41": ("sse4.1" in feats or "sse41" in feats),
     }
 
     handler = _opt_int(options, "handler_rva")
@@ -1349,13 +1447,29 @@ def apply_legacy_24h2_op(
                 img.data[off + 1] = 0x1F
                 img.data[off + 2] &= 0xC7
 
+    if timer == "8254":
+        if "pit8254_payload" not in params or "pit8254_exports" not in params:
+            return (
+                "error",
+                "legacy_24h2 timer=8254 missing pit8254_payload/pit8254_exports.",
+            )
+        try:
+            pit_payload = parse_byte_block(params["pit8254_payload"])
+        except Exception as exc:  # noqa: BLE001
+            return ("error", f"8254 PIT payload parse failed: {exc}")
+        legacy_native.set_pit8254_blob(
+            pit_payload,
+            list(params.get("pit8254_fixups", [])),
+            dict(params["pit8254_exports"]),
+        )
+
     # Put the staleness marker after the 24H2 #UD handler (unreachable bytes).
     legacy_native.set_runtime_blobs(
         shim,
         ud24 + LEGACY24_MAGIC,
         popcnt_core,
         sse_cores + LEGACY24_MAGIC,
-        ud27_ext,
+        ud_sse_ext,
     )
     pe = legacy_native.PEImage(img.data)
     try:

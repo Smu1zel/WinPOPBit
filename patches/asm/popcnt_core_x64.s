@@ -1,20 +1,55 @@
 /*
- * 64-bit software POPCNT core used by the dynamic 24H2 POPCNT thunks.
+ * 64-bit software POPCNT core used by the dynamic 24H2+ POPCNT thunks.
  *
- * Recovered from the old ntoskrnl_legacy_patcher.exe payload (111 bytes).
+ * Thunks pass the 64-bit source directly in RAX (avoiding stack store-to-load
+ * forwarding stalls on the critical path):
+ *   - dst == rax: `mov rax, <src>; jmp popcnt_core` (or `call popcnt_core` if src == rax)
+ *   - dst != rax: `push rax; [mov rax, <src>]; call popcnt_core; mov <dst>, rax; pop rax; ret`
  *
- * Recovered binary: original source was not committed; keep
- * bytes in sync with the matching .popf params via scripts/popf_asm.py.
+ * Uses only baseline x86-64 integer instructions (works on Athlon 64, P4, Core 2, VIA).
+ *
+ *   In:  RAX = 64-bit source value
+ *   Out: RAX = number of set bits (0..64); ZF = (result == 0), CF = OF = SF = 0
+ *        (PF/AF follow `test rax, rax`; no kernel code checks PF/AF after POPCNT)
+ *   All other GPRs are preserved.
  */
 .intel_syntax noprefix
 .code64
 .text
 
-    .byte 0x50, 0x52, 0x41, 0x50, 0x48, 0x8B, 0x44, 0x24, 0x20, 0x48, 0x89, 0xC2, 0x48, 0xD1, 0xEA, 0x49
-    .byte 0xB8, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x4C, 0x21, 0xC2, 0x48, 0x29, 0xD0, 0x49
-    .byte 0xB8, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x48, 0x89, 0xC2, 0x4C, 0x21, 0xC0, 0x48
-    .byte 0xC1, 0xEA, 0x02, 0x4C, 0x21, 0xC2, 0x48, 0x01, 0xD0, 0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 0x04
-    .byte 0x48, 0x01, 0xD0, 0x49, 0xB8, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x4C, 0x21, 0xC0
-    .byte 0x49, 0xB8, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x49, 0x0F, 0xAF, 0xC0, 0x48, 0xC1
-    .byte 0xE8, 0x38, 0x48, 0x89, 0x44, 0x24, 0x20, 0x48, 0x85, 0xC0, 0x41, 0x58, 0x5A, 0x58, 0xC3
+popcnt_core:
+    push rdx
+    push r8
+
+    /* x -= (x >> 1) & 0x5555... : 2-bit counts */
+    mov rdx, rax
+    shr rdx, 1
+    movabs r8, 0x5555555555555555
+    and rdx, r8
+    sub rax, rdx
+
+    /* x = (x & 0x3333...) + ((x >> 2) & 0x3333...) : 4-bit counts */
+    movabs r8, 0x3333333333333333
+    mov rdx, rax
+    and rax, r8
+    shr rdx, 2
+    and rdx, r8
+    add rax, rdx
+
+    /* x = (x + (x >> 4)) & 0x0F0F... : 8-bit counts */
+    mov rdx, rax
+    shr rdx, 4
+    add rax, rdx
+    movabs r8, 0x0F0F0F0F0F0F0F0F
+    and rax, r8
+
+    /* Sum all bytes into the top byte */
+    movabs r8, 0x0101010101010101
+    imul rax, r8
+    shr rax, 56
+
+    test rax, rax                 /* POP/RET/MOV in core & thunk leave RFLAGS intact */
+    pop r8
+    pop rdx
+    ret
 __popf_end:

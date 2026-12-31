@@ -25,7 +25,7 @@
 ##### `legacy_24h2` — Install the unified Win11 24H2..27H2 CPUID-gated CPU & timer bundle (`option: patch_legacy_24h2`, default `true`)
 
 - **Applies:** Windows 11 24H2 / 25H2 / 26H2 / 27H2 x64 (AMD K10, Core 2, VIA U3xxx, early Athlon 64, Pentium 4 Prescott)
-- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s), [`patches/asm/legacy24h2_shim_x64.s`](../patches/asm/legacy24h2_shim_x64.s), [`patches/asm/ud_handler_24h2_x64.s`](../patches/asm/ud_handler_24h2_x64.s), [`patches/asm/popcnt_core_x64.s`](../patches/asm/popcnt_core_x64.s), [`patches/asm/sse_cores_27h2_x64.s`](../patches/asm/sse_cores_27h2_x64.s), [`patches/asm/ud_handler_27h2_ext_x64.s`](../patches/asm/ud_handler_27h2_ext_x64.s)
+- **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s), [`patches/asm/legacy24h2_shim_x64.s`](../patches/asm/legacy24h2_shim_x64.s), [`patches/asm/ud_handler_24h2_x64.s`](../patches/asm/ud_handler_24h2_x64.s), [`patches/asm/popcnt_core_x64.s`](../patches/asm/popcnt_core_x64.s), [`patches/asm/sse_cores_x64.s`](../patches/asm/sse_cores_x64.s), [`patches/asm/ud_handler_sse_ext_x64.s`](../patches/asm/ud_handler_sse_ext_x64.s), [`patches/asm/pit_8254_x64.s`](../patches/asm/pit_8254_x64.s)
 
 Unified Windows 11 24H2+ kernel patcher covering AMD K10, Core 2, VIA U3xxx,
 early Athlon 64, and Pentium 4 Prescott in one build:
@@ -33,14 +33,16 @@ early Athlon 64, and Pentium 4 Prescott in one build:
   * Runtime CPUID dispatcher at AddressOfEntryPoint (`runtime_cpuid=true` by
     default) checks CPUID once on the BSP before any kernel code executes and
     enables ONLY the workarounds for features the running CPU actually lacks:
-      - PREFETCHW (`CPUID.80000001h:ECX[8]`) — disabled on AMD K10 / modern CPUs
+      - PREFETCHW (`CPUID.80000001h:ECX[8]` or 3DNow! `EDX[31]`) — disabled on AMD K8/K10+ (only needed for very early EM64T P4/Xeon)
       - CMPXCHG16B (`CPUID.01h:ECX[13]`)     — disabled on K10 / Core 2 / VIA
       - LAHF_LM (`CPUID.80000001h:ECX[0]`)   — disabled on K10 / Core 2 / VIA
       - POPCNT (`CPUID.01h:ECX[23]`)         — disabled on K10 / VIA
-      - SSSE3 / SSE4.1 (27H2+ auto-detected) — disabled on CPUs advertising them
+      - SSSE3 / SSE4.1 / SSE4.2 (24H2+)      — disabled on CPUs advertising them
+        (24H2+ kernels run PSHUFB etc. without a CPUID check, e.g. in
+        RtlLz4Decompress -> BugCheck 0x154 on AMD K10)
       - AMD non-SVM `rdmsr(0xC0010114)`      — disabled on K10 (has SVM) & Intel
       - #UD hook + KVA Shadow disable + CET  — disabled when no emulated feature
-        is missing (zero overhead on AMD K10 / VIA U3xxx running 24H2..26H2!)
+        is missing (AMD K10 and VIA U3xxx need the hook for SSSE3 / SSE4.x)
   * Clears mandatory flags for SSE4.2, CX16, and LAHF_LM in KiCpuFeatureTable
     and NOPs the matching 0x5D CPUID BugCheck branches in KiSetFeatureBits.
   * Independent PREFETCHW mode via `-O prefetchw=auto|force|none` (default `auto`).
@@ -1188,22 +1190,25 @@ and -O patch_rdrand=false. Pass -O runtime_cpuid=false for static patching.
 
 ##### `timer_patches` — Apply the selected legacy timer / chipset workaround (`option: patch_timer`, default `true`)
 
-- **Applies:** Windows 11 24H2..26H2 x64 (27H2 timer layer also covered)
+- **Applies:** Windows 11 24H2..27H2 x64
+- **Assembly source:** [`patches/asm/pit_8254_x64.s`](../patches/asm/pit_8254_x64.s)
 
 This is the timer companion of the legacy CPU patcher.  Select the mode with
 `-O timer=...`:
 
   * 8254        (default for this spec) restore the PC/AT 8254 PIT as the
-                timer source: hook HalpHvWatchdogDiscover, replace the
-                timer callbacks with a Mode-2 rate-generator arm stub, and
+                timer source: hook HalpHvWatchdogDiscover (building the
+                TIMER_INITIALIZATION_BLOCK on the stack), replace Arm/Stop
+                with SMP-spinlock-serialized Mode 2 (periodic) / Mode 0
+                (one-shot) stubs with 64-bit [0x4A9, 0xFFFF] clamping, and
                 skip the faulty nForce MADT IRQ0->GSI2 override.
   * hpet        un-blacklist NVIDIA nForce HPET in HalpHpetDiscover.
   * apic        force HalpApicTimerIsInvariant to return TRUE.
   * apic-nohlt  same as apic, and also turn the idle HLT paths into NOPs.
   * none        skip all timer patches.
 
-The 8254 path writes descriptor bytes to .data and a non-paged executable
-trampoline into an existing cave (or adds a fresh non-paged section).  Only
+The 8254 path reserves a 16-byte spinlock slot at the `.data` BSS tail (never
+overwriting live `.data` globals) and writes a non-paged executable cave. Only
 use 8254 on machines that actually lack a usable HPET / invariant APIC timer.
 
 #### `ntoskrnl.prefetchw` (legacy alias: `kernel_prefetchw`) — Windows NT Kernel — Runtime CPUID-Gated PREFETCHW Neutralisation
@@ -1218,8 +1223,9 @@ use 8254 on machines that actually lack a usable HPET / invariant APIC timer.
 - **Applies:** Windows 10 / 11 x64 ntoskrnl.exe on CPUs without PREFETCHW
 - **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
 
-Pentium 4 (Prescott) and early Socket 754 Athlon 64 CPUs raise #UD on
-PREFETCHW before the kernel installs its exception handler.
+Very early 64-bit Intel EM64T CPUs (Socket 604 Xeon Nocona/Irwindale and early
+Socket 775 Pentium 4 Prescott) raise #UD on PREFETCHW before the kernel
+installs its exception handler.
 
 Capstone recursive disassembly verifies every real PREFETCHW instruction
 (including REX-prefixed forms) from PE entry, exports, `.pdata` functions, and
@@ -1228,8 +1234,8 @@ never modified.
 
 Modes via `-O prefetchw=auto|force|none`:
   - `auto`  (default): installs the boot-time CPUID dispatcher at entry point
-    so CPUs advertising `CPUID.80000001h:ECX[8]` (e.g. AMD K10, Broadwell+,
-    Zen) skip the workaround completely and execute native PREFETCHW.
+    so CPUs advertising `CPUID.80000001h:ECX[8]` or 3DNow! `EDX[31]` (e.g.
+    AMD K8/K10+) skip the workaround completely and execute native PREFETCHW.
   - `force`: statically rewrites all verified PREFETCHW sites to `0F 1F /0`.
   - `none`:  disables the pass completely.
 
@@ -1246,8 +1252,9 @@ Modes via `-O prefetchw=auto|force|none`:
 - **Assembly source:** [`patches/asm/cpuid_patch_dispatcher_x64.s`](../patches/asm/cpuid_patch_dispatcher_x64.s)
 
 winload.exe and winload.efi execute PREFETCHW before the kernel installs its
-#UD handler. On CPUs that lack PREFETCHW (Pentium 4 Prescott, early Socket 754
-Athlon 64), this causes a silent reset with no bugcheck or bootlog entry.
+#UD handler. On very early 64-bit Intel EM64T CPUs that #UD on PREFETCHW
+(Socket 604 Xeon Nocona/Irwindale, early Socket 775 Pentium 4 Prescott), this
+causes a silent reset with no bugcheck or bootlog entry.
 
 Capstone recursive disassembly verifies every real PREFETCHW instruction
 (including REX-prefixed forms like `prefetchw [r8]`) from PE entry, exports,
@@ -1255,7 +1262,7 @@ Capstone recursive disassembly verifies every real PREFETCHW instruction
 
 Modes via `-O prefetchw=auto|force|none`:
   - `auto`  (default): installs the boot-time CPUID dispatcher at entry point
-    so CPUs advertising `CPUID.80000001h:ECX[8]` (e.g. AMD K10, Broadwell+,
-    Zen) skip the workaround completely and execute native PREFETCHW.
+    so CPUs advertising `CPUID.80000001h:ECX[8]` or 3DNow! `EDX[31]` (e.g.
+    AMD K8/K10+) skip the workaround completely and execute native PREFETCHW.
   - `force`: statically rewrites all verified PREFETCHW sites to `0F 1F /0`.
   - `none`:  disables the pass completely.

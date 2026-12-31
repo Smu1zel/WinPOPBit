@@ -13,6 +13,7 @@ into a release zip archive containing:
   - docs/POPF_SPEC.md and docs/PATCHES.md
   - LICENSE
   - LICENSE.PEFILE
+  - LICNESE.CAPSTONE
   - blobs/README.txt
   - README.html (compiled from README.md at runtime)
   - GUIDE_WIN11.html (compiled from GUIDE_WIN11.md at runtime)
@@ -26,6 +27,7 @@ import subprocess
 import argparse
 import zipfile
 import base64
+import json
 import mimetypes
 import re
 from pathlib import Path
@@ -264,6 +266,30 @@ def check_dependencies(python_exe: str):
         sys.exit(1)
 
 
+def find_capstone_runtime_libs(python_exe: str) -> list[tuple[str, str]]:
+    """
+    Returns `(source_path, package_relative_path)` for native Capstone libraries
+    (e.g. capstone/lib/capstone.dll) that are loaded at runtime via ctypes.
+    """
+    probe = r"""
+import capstone, glob, json, os
+pkg_dir = os.path.dirname(os.path.abspath(capstone.__file__))
+found = []
+for pattern in ("*.dll", "*.so", "*.so.*", "*.dylib"):
+    for path in sorted(glob.glob(os.path.join(pkg_dir, "**", pattern), recursive=True)):
+        rel = os.path.relpath(path, pkg_dir).replace(os.sep, "/")
+        found.append((os.path.abspath(path), rel))
+print(json.dumps(found))
+"""
+    res = subprocess.run(
+        [python_exe, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [tuple(item) for item in json.loads(res.stdout)]
+
+
 def build_executable(
     python_exe: str, root_dir: Path, build_dir: Path, shim_dll: Path = None
 ) -> Path:
@@ -299,6 +325,15 @@ def build_executable(
     ]
     if shim_dll and shim_dll.is_file():
         cmd.append(f"--include-data-files={shim_dll}=api-ms-win-core-path-l1-1-0.dll")
+    capstone_libs = find_capstone_runtime_libs(python_exe)
+    if not capstone_libs:
+        print(
+            "[-] Error: No Capstone runtime library (capstone.dll) found in the Python 3.11 environment."
+        )
+        sys.exit(1)
+    for src_path, rel_path in capstone_libs:
+        print(f"[*] Bundling Capstone runtime library: {rel_path}")
+        cmd.append(f"--include-data-files={src_path}=capstone/{rel_path}")
     cmd.append(str(script_path))
 
     print("[*] Running command:")
@@ -527,6 +562,7 @@ def create_release_zip(root_dir: Path, exe_path: Path, output_zip: Path):
         (exe_path, "winpopbit.exe"),
         (root_dir / "LICENSE", "LICENSE"),
         (root_dir / "LICENSE.PEFILE", "LICENSE.PEFILE"),
+        (root_dir / "LICENSE.CAPSTONE", "LICENSE.CAPSTONE"),
         (root_dir / "blobs" / "README.txt", "blobs/README.txt"),
     ]
 

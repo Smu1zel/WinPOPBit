@@ -2,7 +2,7 @@
 
 Handles the algorithmic passes that cannot be expressed in declarative `.popf`
 patterns alone: dynamic Ring 0 POPCNT thunks, 24H2/27H2 `#UD` handler wiring,
-runtime CPUID-gated patch table generation, dynamic 27H2 Ring 0 SSSE3/SSE4.1
+runtime CPUID-gated patch table generation, dynamic Ring 0 SSSE3/SSE4.1
 emulation, and legacy timer/8254 PIT workarounds.
 
 All base machine-code blobs are assembled from ``patches/asm/*.s`` and passed
@@ -31,8 +31,11 @@ MISSING_AMD_SVM = 0x0400
 DEFAULT_SHIM = b""
 UD_24H2_BIN = b""
 POPCNT_CORE_BIN = b""
-SSE_CORES_27H2 = b""
-UD_27H2_EXT = b""
+SSE_CORES_BIN = b""
+UD_SSE_EXT_BIN = b""
+PIT8254_BIN = b""
+PIT8254_FIXUPS: list[dict[str, Any]] = []
+PIT8254_EXPORTS: dict[str, int] = {}
 TIMER_8254_MAGIC = b"WINPOPBIT_8254!"
 
 
@@ -99,19 +102,30 @@ class RuntimePatchTable:
         return bytes(out)
 
 
+def set_pit8254_blob(
+    payload: bytes,
+    fixups: list[dict[str, Any]],
+    exports: dict[str, int],
+) -> None:
+    global PIT8254_BIN, PIT8254_FIXUPS, PIT8254_EXPORTS
+    PIT8254_BIN = bytes(payload)
+    PIT8254_FIXUPS = list(fixups)
+    PIT8254_EXPORTS = {k: int(v) for k, v in exports.items()}
+
+
 def set_runtime_blobs(
     shim: bytes,
     ud24: bytes,
     popcnt_core: bytes,
     sse_cores: bytes = b"",
-    ud27_ext: bytes = b"",
+    ud_sse_ext: bytes = b"",
 ) -> None:
-    global DEFAULT_SHIM, UD_24H2_BIN, POPCNT_CORE_BIN, SSE_CORES_27H2, UD_27H2_EXT
+    global DEFAULT_SHIM, UD_24H2_BIN, POPCNT_CORE_BIN, SSE_CORES_BIN, UD_SSE_EXT_BIN
     DEFAULT_SHIM = bytes(shim)
     UD_24H2_BIN = bytes(ud24)
     POPCNT_CORE_BIN = bytes(popcnt_core)
-    SSE_CORES_27H2 = bytes(sse_cores)
-    UD_27H2_EXT = bytes(ud27_ext)
+    SSE_CORES_BIN = bytes(sse_cores)
+    UD_SSE_EXT_BIN = bytes(ud_sse_ext)
 
 
 CX16_PATTERNS = [
@@ -156,15 +170,16 @@ EXTRA_CX16 = [
 
 IMAGE_SCN_MEM_EXECUTE = 0x20000000
 IMAGE_SCN_MEM_READ = 0x40000000
+IMAGE_SCN_MEM_WRITE = 0x80000000
 IMAGE_SCN_MEM_NOT_PAGED = 0x08000000
 IMAGE_SCN_MEM_DISCARD = 0x02000000
 IMAGE_SCN_CNT_CODE = 0x00000020
 
+# Must match the __popf_export_core_* labels in patches/asm/sse_cores_x64.s
 SSE_CORE_OFFS = {
-    "core_pblendvb": 130,
     "core_pmaddubsw": 46,
     "core_pshufb": 0,
-    "core_ptest": 161,
+    "core_ptest": 130,
 }
 
 
@@ -540,8 +555,11 @@ def find_mi_get_pte_address(
 
 
 def decode_popcnt64_insn(buf: bytes, pos: int):
-    """Decode 64-bit `F3 4x 0F B8 ModRM [SIB] [disp]`.
-    Returns (insn_len, push_src_bytes, pop_dst_bytes) or None.
+    """Decode 64-bit `F3 4x 0F B8 ModRM [SIB] [disp]` for register-passed POPCNT thunks.
+
+    Returns `(insn_len, load_src_to_rax, store_rax_to_dst)` or `None`.
+    When `dst == rax`, `store_rax_to_dst` is empty so the thunk tail-jumps to
+    `popcnt_core` (or sites with `popcnt rax, rax` call `popcnt_core` directly).
     """
     rex = buf[pos + 1]
     if not (0x48 <= rex <= 0x4F):
@@ -550,23 +568,32 @@ def decode_popcnt64_insn(buf: bytes, pos: int):
     mod = (modrm >> 6) & 3
     reg = ((modrm >> 3) & 7) | ((rex & 4) << 1)
     rm = (modrm & 7) | ((rex & 1) << 3)
+    stack_adj = 8 if reg == 0 else 16  # call (+8), plus push rax (+8) when dst != rax
 
-    if reg < 8:
-        pop_dst = bytes([0x58 + reg])
+    if reg == 0:
+        store_dst = b""
     else:
-        pop_dst = bytes([0x41, 0x58 + (reg - 8)])
+        store_dst = bytes(
+            [0x48 | (4 if reg >= 8 else 0), 0x8B, 0xC0 | ((reg & 7) << 3)]
+        )  # mov dst, rax
 
     if mod == 3:
-        if rm < 8:
-            push_src = bytes([0x50 + rm])
+        if rm == 0:
+            load_src = b""  # source is already in rax
+        elif rm == 4:
+            load_src = bytes([0x48, 0x8D, 0x44, 0x24, stack_adj])  # lea rax, [rsp+adj]
         else:
-            push_src = bytes([0x41, 0x50 + (rm - 8)])
-        return (5, push_src, pop_dst)
+            load_src = bytes(
+                [0x48 | (1 if rm >= 8 else 0), 0x8B, 0xC0 | (rm & 7)]
+            )  # mov rax, rm
+        return (5, load_src, store_dst)
 
     cur = 5
     has_sib = (rm & 7) == 4
     sib = 0
     if has_sib:
+        if pos + cur >= len(buf):
+            return None
         sib = buf[pos + cur]
         cur += 1
     disp_len = 0
@@ -580,41 +607,35 @@ def decode_popcnt64_insn(buf: bytes, pos: int):
     elif mod == 2:
         disp_len = 4
 
+    if pos + cur + disp_len > len(buf):
+        return None
     disp_bytes = bytes(buf[pos + cur : pos + cur + disp_len])
     total_len = cur + disp_len
 
-    new_rex = 0x40
-    if rex & 1:
-        new_rex |= 0x01
-    if rex & 2:
-        new_rex |= 0x02
-    new_modrm = (mod << 6) | (6 << 3) | (modrm & 7)
+    new_rex = 0x48 | (rex & 0x03)  # REX.W=1, REX.R=0 (rax), keep X/B
+    new_modrm = (mod << 6) | (modrm & 7)  # reg=0 (rax)
 
-    # Adjust [rsp + disp] / [rsp] by +8 because `call` pushed return address
+    # Adjust [rsp + disp] / [rsp] by +8 (dst==rax) or +16 (dst!=rax, after push rax)
     if has_sib and ((sib & 7) | ((rex & 1) << 3)) == 4:
         if mod == 0:
-            new_modrm = (1 << 6) | (6 << 3) | 4
-            disp_bytes = b"\x08"
+            new_modrm = (1 << 6) | 4
+            disp_bytes = struct.pack("b", stack_adj)
         elif mod == 1:
-            d = struct.unpack("b", disp_bytes)[0] + 8
+            d = struct.unpack("b", disp_bytes)[0] + stack_adj
             if -128 <= d <= 127:
                 disp_bytes = struct.pack("b", d)
             else:
-                new_modrm = (2 << 6) | (6 << 3) | 4
+                new_modrm = (2 << 6) | 4
                 disp_bytes = struct.pack("<i", d)
         elif mod == 2:
-            d = struct.unpack("<i", disp_bytes)[0] + 8
+            d = struct.unpack("<i", disp_bytes)[0] + stack_adj
             disp_bytes = struct.pack("<i", d)
 
-    push_src = bytearray()
-    if new_rex != 0x40:
-        push_src.append(new_rex)
-    push_src.append(0xFF)
-    push_src.append(new_modrm)
+    load_src = bytearray([new_rex, 0x8B, new_modrm])  # mov rax, [mem]
     if has_sib:
-        push_src.append(sib)
-    push_src.extend(disp_bytes)
-    return (total_len, bytes(push_src), pop_dst)
+        load_src.append(sib)
+    load_src.extend(disp_bytes)
+    return (total_len, bytes(load_src), store_dst)
 
 
 def scan_ring0_popcnt64(pe: PEImage) -> list[tuple[int, int, int, tuple[bytes, bytes]]]:
@@ -760,10 +781,20 @@ def apply_timer_patches(
         return notes
 
     if timer_mode == "8254":
-        # Restore PC/AT 8254 PIT (keeps native HLT):
-        #   - Hijacks HalpHvWatchdogDiscover -> dynamic ASLR-safe Discover stub -> HalpTimerRegister
-        #   - CFG-valid hosts: Init, Stop, Ack, Arm -> jmp ArmTimer (Mode 2, 0x4A9 floor, pushfq/cli)
+        # Restore PC/AT 8254 PIT (keeps native HLT) from `patches/asm/pit_8254_x64.s`:
+        #   - Hijacks HalpHvWatchdogDiscover -> stack-built TIMER_INITIALIZATION_BLOCK -> HalpTimerRegister
+        #   - CFG-valid hosts: Init, Ack, Arm -> jmp pit8254_arm, Stop -> jmp pit8254_stop
+        #   - SMP spinlock in `.data` BSS tail serializes all 8254 port 0x43/0x40 I/O
+        #   - Clamps 64-bit TickCount to [0x4A9, 0xFFFF]; Mode 2 (periodic) & Mode 0 (one-shot)
         #   - Skips faulty BIOS MADT Type 2 override for ISA IRQ 0 on NVIDIA 0x10DE chipsets
+        if not PIT8254_BIN or not PIT8254_EXPORTS:
+            raise RuntimeError(
+                "8254 PIT: missing assembled pit_8254_x64.s payload/exports."
+            )
+        for req_exp in ("discover", "arm", "stop", "madt_hook"):
+            if req_exp not in PIT8254_EXPORTS:
+                raise RuntimeError(f"8254 PIT: missing export '{req_exp}'.")
+
         def _pdb_off(name: str) -> int:
             r = pdb_syms.get(name)
             return pe.rva_to_off(r) if r is not None else -1
@@ -839,80 +870,7 @@ def apply_timer_patches(
         ack_rva = off_to_rva(ack_off)
         disc_rva = off_to_rva(disc_off)
 
-        data_sec = pe.get_section(".data")
-        if data_sec is None:
-            raise RuntimeError("8254 PIT: .data section not found.")
-        d_start = data_sec["roff"]
-        d_end = d_start + min(data_sec["vsz"], data_sec["rsz"])
-        desc_off = -1
-        scan = ((d_start + 0x2000 + 15) // 16) * 16
-        while scan + 0x90 <= d_end:
-            if pe.data[scan : scan + 0x90] == b"\x00" * 0x90:
-                desc_off = scan
-                break
-            scan += 16
-        if desc_off == -1:
-            raise RuntimeError("8254 PIT: no 0x90-byte zero cave found in .data.")
-        desc_rva = data_sec["rva"] + (desc_off - d_start)
-
-        cave_rva, cave_off, cave_sec = pe.find_or_alloc_exec_cave(
-            0x100 + len(TIMER_8254_MAGIC), ["fothk", "KVASCODE", ".text", "PAGELK"]
-        )
-        stub_disc_rva = cave_rva
-        stub_arm_rva = cave_rva + 0x90
-        stub_madt_rva = cave_rva + 0xD0
-
-        pe.data[init_off : init_off + 3] = bytes.fromhex("33c0c3")
-        pe.data[stop_off : stop_off + 1] = b"\xc3"
-        pe.data[ack_off : ack_off + 1] = b"\xc3"
-        pe.data[arm_off : arm_off + 5] = b"\xe9" + struct.pack(
-            "<i", stub_arm_rva - (arm_rva + 5)
-        )
-        pe.data[disc_off : disc_off + 5] = b"\xe9" + struct.pack(
-            "<i", stub_disc_rva - (disc_rva + 5)
-        )
-
-        struct.pack_into("<II", pe.data, desc_off + 0x00, 1, 0x90)
-        struct.pack_into("<IQ", pe.data, desc_off + 0x64, 0x10, 0x1234DE)
-        struct.pack_into("<IIIII", pe.data, desc_off + 0x74, 0x160, 0, 0, 0, 0)
-        struct.pack_into("<I", pe.data, desc_off + 0x88, 4)
-
-        def _lea_rip(reg_code: int, cur_rva: int, target_rva: int) -> bytes:
-            return bytes([0x48, 0x8D, 0x05 | (reg_code << 3)]) + struct.pack(
-                "<i", target_rva - (cur_rva + 7)
-            )
-
-        dc = bytearray()
-        cur = stub_disc_rva
-
-        def _emit(b: bytes) -> None:
-            nonlocal cur
-            dc.extend(b)
-            cur += len(b)
-
-        _emit(b"\x48\x83\xec\x28")
-        _emit(_lea_rip(1, cur, desc_rva))
-        _emit(_lea_rip(0, cur, init_rva))
-        _emit(b"\x48\x89\x41\x08")
-        _emit(_lea_rip(0, cur, ack_rva))
-        _emit(b"\x48\x89\x41\x18")
-        _emit(_lea_rip(0, cur, arm_rva))
-        _emit(b"\x48\x89\x41\x20")
-        _emit(_lea_rip(0, cur, stop_rva))
-        _emit(b"\x48\x89\x41\x28")
-        _emit(b"\x33\xd2")
-        _emit(b"\xe8" + struct.pack("<i", halp_timer_reg_rva - (cur + 5)))
-        _emit(b"\x48\x83\xc4\x28\xc3")
-        assert len(dc) <= 0x90
-        pe.data[cave_off : cave_off + 0x90] = dc.ljust(0x90, b"\xcc")
-
-        arm_stub = bytes.fromhex(
-            "83ea0283fa017606b8bb0000c0c3"
-            "4181f8a9040000730641b8a9040000"
-            "9cfab034ba43000000ee418ac041c1e808ba40000000ee418ac0ee9d33c0c3"
-        )
-        pe.data[cave_off + 0x90 : cave_off + 0xD0] = arm_stub.ljust(0x40, b"\xcc")
-
+        # Locate MADT Type 2 override call site BEFORE allocating caves
         madt_call_off = -1
         p_m = tx_off
         while True:
@@ -939,6 +897,21 @@ def apply_timer_patches(
                     madt_call_off = k + 11
                     break
                 p_m = k + 1
+
+        # Reserve an unused 16-byte BSS slot in `.data` tail for the SMP spinlock
+        # (never overwrites live `.data` globals; descriptor lives on the stack).
+        lock_rva = pe.alloc_data_bss_lock()
+
+        pit_blob = bytearray(PIT8254_BIN)
+        cave_rva, cave_off, cave_sec = pe.find_or_alloc_exec_cave(
+            len(pit_blob), ["fothk", "KVASCODE", ".text", "PAGELK"]
+        )
+        stub_disc_rva = cave_rva + PIT8254_EXPORTS["discover"]
+        stub_arm_rva = cave_rva + PIT8254_EXPORTS["arm"]
+        stub_stop_rva = cave_rva + PIT8254_EXPORTS["stop"]
+        stub_madt_rva = cave_rva + PIT8254_EXPORTS["madt_hook"]
+
+        gsi_to_line_rva = cave_rva
         if madt_call_off != -1:
             madt_call_rva = off_to_rva(madt_call_off)
             gsi_to_line_rva = (
@@ -946,16 +919,54 @@ def apply_timer_patches(
                 + 5
                 + struct.unpack_from("<i", pe.data, madt_call_off + 1)[0]
             )
+
+        sym_map = {
+            "@init": init_rva,
+            "@ack": ack_rva,
+            "@arm": arm_rva,
+            "@stop": stop_rva,
+            "@register": halp_timer_reg_rva,
+            "@lock": lock_rva,
+            "@gsi_to_line": gsi_to_line_rva,
+        }
+        for fx in PIT8254_FIXUPS:
+            kind = fx.get("kind", "rel32")
+            if kind != "rel32":
+                raise RuntimeError(f"8254 PIT: unsupported fixup kind '{kind}'")
+            tgt_name = fx["target"]
+            if tgt_name not in sym_map:
+                raise RuntimeError(f"8254 PIT: unknown fixup target '{tgt_name}'")
+            pos = int(fx["offset"])
+            addend = int(fx.get("addend", 0))
+            rel = (sym_map[tgt_name] + addend) - (cave_rva + pos + 4)
+            struct.pack_into("<i", pit_blob, pos, rel)
+
+        pe.data[cave_off : cave_off + len(pit_blob)] = pit_blob
+
+        # Re-resolve file offsets in case cave allocation expanded an earlier section
+        init_off = pe.rva_to_off(init_rva)
+        stop_off = pe.rva_to_off(stop_rva)
+        arm_off = pe.rva_to_off(arm_rva)
+        ack_off = pe.rva_to_off(ack_rva)
+        disc_off = pe.rva_to_off(disc_rva)
+
+        pe.data[init_off : init_off + 3] = bytes.fromhex("33c0c3")
+        pe.data[ack_off : ack_off + 1] = b"\xc3"
+        pe.data[stop_off : stop_off + 5] = b"\xe9" + struct.pack(
+            "<i", stub_stop_rva - (stop_rva + 5)
+        )
+        pe.data[arm_off : arm_off + 5] = b"\xe9" + struct.pack(
+            "<i", stub_arm_rva - (arm_rva + 5)
+        )
+        pe.data[disc_off : disc_off + 5] = b"\xe9" + struct.pack(
+            "<i", stub_disc_rva - (disc_rva + 5)
+        )
+
+        if madt_call_off != -1:
+            madt_call_off = pe.rva_to_off(madt_call_rva)
             pe.data[madt_call_off : madt_call_off + 5] = b"\xe8" + struct.pack(
                 "<i", stub_madt_rva - (madt_call_rva + 5)
             )
-            madt_hook = bytearray.fromhex(
-                "807f0300751b52b80000008066baf80cefb2fced5a663dde107506b8010000c0c3"
-            )
-            madt_hook += b"\xe9" + struct.pack(
-                "<i", gsi_to_line_rva - (stub_madt_rva + len(madt_hook) + 5)
-            )
-            pe.data[cave_off + 0xD0 : cave_off + 0x100] = madt_hook.ljust(0x30, b"\xcc")
             notes.append(
                 f"MADT IRQ0->Inti00 skip hook (NVIDIA 0x10DE auto-detect) @ RVA 0x{madt_call_rva:08X} -> 0x{stub_madt_rva:08X}"
             )
@@ -963,11 +974,8 @@ def apply_timer_patches(
             notes.append("[WARN] MADT Type 2 override site not found")
 
         notes.append(
-            f"8254 PIT restored (Caps=0x160, Mode2+CLI): Discover 0x{disc_rva:08X} -> 0x{stub_disc_rva:08X} ({cave_sec}), "
-            f"Desc .data 0x{desc_rva:08X}, Arm 0x{arm_rva:08X} -> 0x{stub_arm_rva:08X}"
-        )
-        pe.data[cave_off + 0x100 : cave_off + 0x100 + len(TIMER_8254_MAGIC)] = (
-            TIMER_8254_MAGIC
+            f"8254 PIT restored (Caps=0x160, Mode2/Mode0+SMP lock): Discover 0x{disc_rva:08X} -> 0x{stub_disc_rva:08X} ({cave_sec}), "
+            f"Lock .data BSS 0x{lock_rva:08X}, Arm 0x{arm_rva:08X} -> 0x{stub_arm_rva:08X}, Stop 0x{stop_rva:08X} -> 0x{stub_stop_rva:08X}"
         )
         return notes
 
@@ -1136,13 +1144,254 @@ def _emit_movdqu_load_from_mem(
     return bytes(b)
 
 
-def patch_27h2_ssse3_sse41(
+def _emit_sse2(op: int, reg: int, rm: int, imm: int | None = None, pfx: int = 0x66) -> bytes:
+    """Encode `pfx [REX] 0F op ModRM(11 reg rm) [imm8]` (reg may be an opcode extension)."""
+    b = bytearray([pfx])
+    rex = (4 if reg >= 8 else 0) | (1 if rm >= 8 else 0)
+    if rex:
+        b.append(0x40 | rex)
+    b.extend([0x0F, op, 0xC0 | ((reg & 7) << 3) | (rm & 7)])
+    if imm is not None:
+        b.append(imm)
+    return bytes(b)
+
+
+def _pick_xmm(*used: int) -> int:
+    """Lowest XMM register not in `used` (callers must save and restore it)."""
+    return next(x for x in range(16) if x not in used)
+
+
+def _with_saved_xmm(tmp: int, body: bytes) -> bytes:
+    """Run `body` with `tmp` spilled to the stack. LEA keeps RFLAGS intact."""
+    return (
+        b"\x48\x8d\x64\x24\xf0"  # lea rsp, [rsp-0x10]
+        + _emit_movdqu_store_rsp(tmp, 0)
+        + body
+        + _emit_movdqu_load_rsp(tmp, 0)
+        + b"\x48\x8d\x64\x24\x10"  # lea rsp, [rsp+0x10]
+    )
+
+
+# PSHUFB selectors that have a short SSE2 equivalent
+PSHUFB_EXPAND_BITS = bytes([0] * 8 + [1] * 8)
+PSHUFB_BSWAP32 = bytes.fromhex("03020100070605040b0a09080f0e0d0c")
+PSHUFB_PACK_LO = bytes.fromhex("0001020308090a0b8080808080808080")
+PSHUFB_PACK_HI = bytes.fromhex("80808080808080800001020308090a0b")
+FIXED_PSHUFB = (PSHUFB_EXPAND_BITS, PSHUFB_BSWAP32, PSHUFB_PACK_LO, PSHUFB_PACK_HI)
+
+
+def _emit_fixed_pshufb(selector: bytes, x: int) -> bytes:
+    """SSE2 equivalent of `pshufb x, selector` for a selector in FIXED_PSHUFB."""
+    if selector == PSHUFB_EXPAND_BITS:
+        return (
+            _emit_sse2(0x60, x, x)  # punpcklbw x, x
+            + _emit_sse2(0x70, x, x, 0x50, pfx=0xF2)  # pshuflw x, x, 0x50
+            + _emit_sse2(0x70, x, x, 0x50)  # pshufd x, x, 0x50
+        )
+    if selector == PSHUFB_BSWAP32:
+        t = _pick_xmm(x)
+        return _with_saved_xmm(
+            t,
+            _emit_sse2(0x6F, t, x)  # movdqa t, x
+            + _emit_sse2(0x71, 6, x, 8)  # psllw x, 8
+            + _emit_sse2(0x71, 2, t, 8)  # psrlw t, 8
+            + _emit_sse2(0xEB, x, t)  # por x, t
+            + _emit_sse2(0x70, x, x, 0xB1, pfx=0xF2)  # pshuflw x, x, 0xB1
+            + _emit_sse2(0x70, x, x, 0xB1, pfx=0xF3),  # pshufhw x, x, 0xB1
+        )
+    packed = _emit_sse2(0x70, x, x, 0x08)  # pshufd x, x, 0x08
+    if selector == PSHUFB_PACK_LO:
+        return packed + _emit_sse2(0x7E, x, x, pfx=0xF3)  # movq x, x
+    if selector == PSHUFB_PACK_HI:
+        return packed + _emit_sse2(0x73, 7, x, 8)  # pslldq x, 8
+    raise ValueError(f"no SSE2 equivalent for PSHUFB selector {selector.hex()}")
+
+
+def _read_fixed_pshufb_selector(pe: PEImage, rva: int) -> bytes | None:
+    """Return the FIXED_PSHUFB selector at `rva` if it is aligned, read-only and non-paged."""
+    if rva & 15:
+        return None
+    for s in pe.sections:
+        if s["rva"] <= rva and rva + 16 <= s["rva"] + min(s["vsz"], s["rsz"]):
+            if s["ch"] & IMAGE_SCN_MEM_WRITE or not s["ch"] & IMAGE_SCN_MEM_NOT_PAGED:
+                return None
+            off = s["roff"] + (rva - s["rva"])
+            val = bytes(pe.data[off : off + 16])
+            return val if val in FIXED_PSHUFB else None
+    return None
+
+
+def _guess_pshufb_selector(
+    pe: PEImage, text: dict[str, Any], site_off: int, xmm: int
+) -> tuple[int, bytes] | None:
+    """Find the closest preceding `movdqa xmm, [rip+selector]` for a FIXED_PSHUFB selector.
+
+    This is only a guess (control flow is ignored), so the thunk must compare the
+    register with the selector before relying on it.
+    """
+    pat = (b"\x66\x44" if xmm >= 8 else b"\x66") + bytes(
+        [0x0F, 0x6F, 0x05 | ((xmm & 7) << 3)]
+    )
+    lo = max(text["roff"], site_off - 0x4000)
+    k = pe.data.rfind(pat, lo, site_off)
+    while k != -1:
+        end = k + len(pat) + 4
+        disp = struct.unpack_from("<i", pe.data, end - 4)[0]
+        rva = text["rva"] + (end - text["roff"]) + disp
+        selector = _read_fixed_pshufb_selector(pe, rva)
+        if selector is not None:
+            return rva, selector
+        k = pe.data.rfind(pat, lo, k)
+    return None
+
+
+def _emit_selector_check(
+    xmm: int, selector_rva: int, cur_rva: int, on_match: bytes
+) -> bytes:
+    """If xmm == [selector_rva], run `on_match` and return from the thunk; else fall through.
+
+    Uses LEA + JRCXZ so RFLAGS are never modified.
+    """
+    t = _pick_xmm(xmm)
+    b = bytearray(b"\x51\x48\x8d\x64\x24\xf0")  # push rcx; lea rsp, [rsp-0x10]
+    b.extend(_emit_movdqu_store_rsp(t, 0))
+    b.extend(_emit_sse2(0x6F, t, xmm))  # movdqa t, xmm
+    b.extend([0x66, 0x0F, 0x74, 0x05 | (t << 3)])  # pcmpeqb t, [rip+selector]
+    b.extend(struct.pack("<i", selector_rva - (cur_rva + len(b) + 4)))
+    b.extend(_emit_sse2(0xD7, 1, t))  # pmovmskb ecx, t
+    b.extend(_emit_movdqu_load_rsp(t, 0))
+    b.extend(b"\x48\x8d\x64\x24\x10")  # lea rsp, [rsp+0x10]
+    b.extend(b"\x8d\x89\x01\x00\xff\xff")  # lea ecx, [rcx-0xFFFF]
+    b.extend(b"\xe3\x03")  # jrcxz match
+    b.extend(b"\x59\xeb")  # pop rcx; jmp short fallback
+    match = b"\x59" + on_match + b"\xc3"  # match: pop rcx; <on_match>; ret
+    assert len(match) < 128
+    b.append(len(match))
+    return bytes(b) + match
+
+
+# LZ4 expands short match offsets with `pshufb x, [table + 16*n]`, where row n selects
+# byte `i % n` (row 0 selects byte 0). That is "repeat the first n bytes", which needs
+# only a mask and a few 64-bit shifts.
+REPEAT_TABLE = b"".join(bytes(i % max(n, 1) for i in range(16)) for n in range(16))
+
+
+def _find_repeat_table(pe: PEImage, info: dict[str, Any]) -> int | None:
+    """RVA of the REPEAT_TABLE used by `pshufb x, [base+index*s+disp32]`, or None.
+
+    Assumes base is the image base, so the thunk must range-check the real address.
+    """
+    if info["mod"] != 2 or (info["rm"] == 4 and info["sib_off"] == -1):
+        return None
+    if info["rm"] == 4 and (info["mem_tail"][1] & 7) == 4 and not info["rex"] & 1:
+        return None  # RSP-based: the address would change inside the thunk
+    rva = struct.unpack_from("<i", info["mem_tail"], len(info["mem_tail"]) - 4)[0]
+    if rva <= 0 or rva & 15:
+        return None
+    for s in pe.sections:
+        if s["rva"] <= rva and rva + 256 <= s["rva"] + min(s["vsz"], s["rsz"]):
+            if s["ch"] & IMAGE_SCN_MEM_WRITE or not s["ch"] & IMAGE_SCN_MEM_NOT_PAGED:
+                return None
+            off = s["roff"] + (rva - s["rva"])
+            return rva if pe.data[off : off + 256] == REPEAT_TABLE else None
+    return None
+
+
+def _repeat_rows() -> bytes:
+    """32-byte row per n: byte mask, then the three shift counts used by the thunk."""
+    rows = bytearray()
+    for row in range(16):
+        n = max(row, 1)
+        rows.extend(b"\xff" * n + b"\x00" * (16 - n))
+        if n <= 8:
+            phase = 8 % n
+            shr, shl = 8 * phase, 8 * (n - phase)
+        else:
+            shr, shl = 64, 8 * (n - 8)  # 64 clears the lane
+        rows.extend(struct.pack("<4I", 8 * n, shr, shl, 0))
+    return bytes(rows)
+
+
+def _emit_movdq_gpr_xmm(dst_gpr: int, src_xmm: int, is_q: bool) -> bytes:
+    """Encode SSE2 `movd dst_gpr32, src_xmm` or `movq dst_gpr64, src_xmm`."""
+    b = bytearray([0x66])
+    rex = (8 if is_q else 0) | (4 if src_xmm >= 8 else 0) | (1 if dst_gpr >= 8 else 0)
+    if rex:
+        b.append(0x40 | rex)
+    b.extend([0x0F, 0x7E, 0xC0 | ((src_xmm & 7) << 3) | (dst_gpr & 7)])
+    return bytes(b)
+
+
+def _emit_repeat_pshufb(
+    info: dict[str, Any], x: int, table_rva: int, rows_rva: int, cur_rva: int
+) -> bytes:
+    """If the selector address is a 16-byte-aligned row inside the table, repeat bytes and
+    return; else fall through.
+
+    Uses NOT/LEA/MOVZX/JRCXZ instead of arithmetic so RFLAGS are never modified.
+    """
+    t, c = _pick_xmm(x), _pick_xmm(x, _pick_xmm(x))
+    b = bytearray(b"\x51\x52")  # push rcx; push rdx
+    tail = bytearray(info["mem_tail"])
+    tail[0] = (tail[0] & 0xC7) | (1 << 3)
+    b.extend(bytes([0x48 | (info["rex"] & 3), 0x8D]) + tail)  # lea rcx, [selector]
+    b.extend(b"\x48\x8d\x15")  # lea rdx, [rip+table]
+    b.extend(struct.pack("<i", table_rva - (cur_rva + len(b) + 4)))
+    b.extend(b"\x48\xf7\xd2\x48\x8d\x54\x11\x01")  # rdx = rcx - rdx (byte offset)
+    b.extend(b"\x0f\xb6\xca")  # movzx ecx, dl
+    b.extend(b"\x48\xf7\xd1\x48\x8d\x4c\x0a\x01")  # rcx = rdx - (rdx & 0xFF)
+    b.extend(b"\xe3\x07")  # jrcxz chk_align (0 <= rdx <= 255)
+    fail_pos = len(b)
+    b.extend(b"\x5a\x59\xe9")  # fail: pop rdx; pop rcx; jmp fallback
+    jmp_end = len(b) + 4
+    b.extend(b"\x00" * 4)
+    # chk_align: verify (rdx & 0x0F) == 0 so misaligned offsets fall back safely
+    b.extend(b"\x8d\x0c\x12")  # lea ecx, [rdx + rdx]  (2*rdx)
+    b.extend(b"\x8d\x0c\xcd\x00\x00\x00\x00")  # lea ecx, [rcx*8 + 0]  (16*rdx)
+    b.extend(b"\x0f\xb6\xc9")  # movzx ecx, cl  (0 iff (rdx & 0x0F) == 0)
+    b.extend(b"\xe3\x02")  # jrcxz match
+    back_rel = fail_pos - (len(b) + 2)
+    assert -128 <= back_rel < 0
+    b.extend(bytes([0xEB, back_rel & 0xFF]))  # jmp short fail
+
+    def load(op: bytes, reg: int, disp: int) -> bytes:
+        return op + bytes([0x44 | (reg << 3), 0x51, disp])  # reg, [rcx+rdx*2+disp]
+
+    def movd(disp: int) -> bytes:
+        return load(b"\x66\x0f\x6e", c, disp)
+
+    b.extend(b"\x48\x8d\x0d")  # match: lea rcx, [rip+rows]
+    b.extend(struct.pack("<i", rows_rva - (cur_rva + len(b) + 4)))
+    b.extend(b"\x48\x8d\x64\x24\xe0")  # lea rsp, [rsp-0x20]
+    b.extend(_emit_movdqu_store_rsp(t, 0) + _emit_movdqu_store_rsp(c, 16))
+    b.extend(load(b"\xf3\x0f\x6f", t, 0) + _emit_sse2(0xDB, x, t))  # x &= mask
+    b.extend(movd(16))
+    for step in range(3):  # double the pattern until it fills the low qword
+        if step:
+            b.extend(_emit_sse2(0xFE, c, c))  # paddd c, c
+        b.extend(_emit_sse2(0x6F, t, x) + _emit_sse2(0xF3, t, c))  # t = x << c
+        b.extend(_emit_sse2(0xEB, x, t))  # por x, t
+    for disp, shift in ((20, 0xD3), (24, 0xF3)):  # high qword = low >> shr | low << shl
+        b.extend(_emit_sse2(0x6F, t, x) + _emit_sse2(0x73, 7, t, 8))  # pslldq t, 8
+        b.extend(movd(disp) + _emit_sse2(shift, t, c) + _emit_sse2(0xEB, x, t))
+    b.extend(_emit_movdqu_load_rsp(t, 0) + _emit_movdqu_load_rsp(c, 16))
+    b.extend(b"\x48\x8d\x64\x24\x20\x5a\x59\xc3")  # lea rsp, [rsp+0x20]; pops; ret
+    struct.pack_into("<i", b, jmp_end - 4, len(b) - jmp_end)
+    return bytes(b)
+
+
+def patch_ssse3_sse41(
     pe: PEImage,
     need_ssse3: bool,
     need_sse41: bool,
     runtime_table: RuntimePatchTable | None = None,
+    guard_leaf_0a: bool = True,
 ) -> list[str]:
-    """Dynamically patch Ring 0 SSSE3 & SSE4.1 sites + CPUID 0x0A leaf guard (27H2+)."""
+    """Dynamically patch Ring 0 SSSE3 & SSE4.1 sites (24H2+) + CPUID 0x0A leaf guard (27H2+).
+
+    The replaced instructions (except PTEST) leave RFLAGS untouched, so thunks must
+    adjust RSP with LEA, never SUB/ADD.
+    """
     notes: list[str] = []
     text = pe.get_section(".text")
     if text is None:
@@ -1206,11 +1455,36 @@ def patch_27h2_ssse3_sse41(
                             continue
             p += 1
 
+    # Resolve PSHUFB selectors once, before cave allocation can change section headers:
+    # {site offset: (selector RVA, selector)}. Register selectors are only a guess.
+    fixed_selectors: dict[int, tuple[int, bytes]] = {}
+    repeat_tables: dict[int, int] = {}
+    for info in sites:
+        if info["is_3a"] or info["op"] != 0x00:
+            continue
+        site_off = info["start"]
+        rm_reg = info["rm"] | (8 if (info["rex"] & 1) else 0)
+        dst_xmm = info["reg"] | (8 if (info["rex"] & 4) else 0)
+        found: tuple[int, bytes] | None = None
+        if info["mod"] == 3 and rm_reg != dst_xmm:
+            found = _guess_pshufb_selector(pe, text, site_off, rm_reg)
+        elif info["mod"] == 0 and info["rm"] == 5:
+            disp = struct.unpack_from("<i", info["mem_tail"], 1)[0]
+            sel_rva = off_to_rva(site_off) + info["len"] + disp
+            selector = _read_fixed_pshufb_selector(pe, sel_rva)
+            if selector is not None:
+                found = (sel_rva, selector)
+        if found is not None:
+            fixed_selectors[site_off] = found
+        table_rva = _find_repeat_table(pe, info)
+        if table_rva is not None:
+            repeat_tables[site_off] = table_rva
+
     # 3. Two-pass exact sizing: build once at cave_rva=0 to measure exact byte size,
     #    allocate the non-paged cave, then rebuild with final cave_rva relocations.
     pagelk = pe.get_section("PAGELK")
     rva0a: int | None = None
-    if pagelk:
+    if pagelk and guard_leaf_0a:
         pk_s, pk_e = pagelk["roff"], pagelk["roff"] + min(
             pagelk["vsz"], pagelk["rsz"]
         )
@@ -1226,13 +1500,18 @@ def patch_27h2_ssse3_sse41(
         dict[str, int],
         int | None,
     ]:
-        buf = bytearray(SSE_CORES_27H2)
+        buf = bytearray(SSE_CORES_BIN)
         while len(buf) % 16:
             buf.append(0xCC)
         core_base = cave_rva
+        rows_rva = cave_rva + len(buf)
+        if repeat_tables:
+            buf.extend(_repeat_rows())
         site_patches: list[tuple[int, int, int, bytes]] = []
         counts = {
             "PSHUFB": 0,
+            "fixed-pattern PSHUFB": 0,
+            "LZ4 PSHUFB": 0,
             "PMADDUBSW": 0,
             "PALIGNR": 0,
             "PBLENDVB": 0,
@@ -1240,6 +1519,18 @@ def patch_27h2_ssse3_sse41(
             "PEXTRD": 0,
             "PINSRB": 0,
         }
+
+        def _commit(info: dict[str, Any], mask: int, th_rva: int, th: bytes) -> None:
+            """Append a finished thunk and redirect its site to it."""
+            site_rva = off_to_rva(info["start"])
+            buf.extend(th)
+            call_patch = (
+                b"\xe8"
+                + struct.pack("<i", th_rva - (site_rva + 5))
+                + b"\x90" * (info["len"] - 5)
+            )
+            site_patches.append((mask, info["start"], site_rva, call_patch))
+
         for info in sites:
             site_off = info["start"]
             site_rva = off_to_rva(site_off)
@@ -1254,7 +1545,24 @@ def patch_27h2_ssse3_sse41(
 
             if not info["is_3a"] and op in (0x00, 0x04):  # PSHUFB / PMADDUBSW
                 site_mask = MISSING_SSSE3
-                th.extend(b"\x48\x83\xec\x30")
+                fixed = fixed_selectors.get(site_off)
+                if fixed is not None:
+                    sel_rva, selector = fixed
+                    counts["fixed-pattern PSHUFB"] += 1
+                    fast = _emit_fixed_pshufb(selector, dst_xmm)
+                    if not is_reg:
+                        counts["PSHUFB"] += 1
+                        _commit(info, site_mask, th_rva, fast + b"\xc3")
+                        continue
+                    th.extend(_emit_selector_check(rm_reg, sel_rva, th_rva, fast))
+                elif site_off in repeat_tables:
+                    counts["LZ4 PSHUFB"] += 1
+                    th.extend(
+                        _emit_repeat_pshufb(
+                            info, dst_xmm, repeat_tables[site_off], rows_rva, th_rva
+                        )
+                    )
+                th.extend(b"\x48\x8d\x64\x24\xd0")  # lea rsp, [rsp-0x30]
                 th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
                 if is_reg:
                     th.extend(_emit_movdqu_store_rsp(rm_reg, 16))
@@ -1271,78 +1579,96 @@ def patch_27h2_ssse3_sse41(
                 )
                 th.extend(b"\xe8" + struct.pack("<i", core_t - (th_rva + len(th) + 5)))
                 th.extend(_emit_movdqu_load_rsp(dst_xmm, 32))
-                th.extend(b"\x48\x83\xc4\x30\xc3")
+                th.extend(b"\x48\x8d\x64\x24\x30\xc3")  # lea rsp, [rsp+0x30]; ret
                 counts["PSHUFB" if op == 0x00 else "PMADDUBSW"] += 1
 
-            elif info["is_3a"] and op == 0x0F:  # PALIGNR dst, src, imm8
+            elif info["is_3a"] and op == 0x0F:  # PALIGNR dst, src, imm8 (register SSE2)
                 site_mask = MISSING_SSSE3
                 imm = info["imm8"]
-                th.extend(b"\x48\x83\xec\x30")
-                th.extend(_emit_movdqu_store_rsp(dst_xmm, 16))
-                if is_reg:
-                    th.extend(_emit_movdqu_store_rsp(rm_reg, 0))
-                else:
-                    th.extend(
-                        _emit_movdqu_load_from_mem(
-                            dst_xmm, info, site_rva, th_rva + len(th), 56
-                        )
-                    )
-                    th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
-                if imm >= 32:
-                    if dst_xmm >= 8:
-                        th.extend(
-                            [
-                                0x66,
-                                0x45,
-                                0x0F,
-                                0xEF,
-                                0xC0 | ((dst_xmm & 7) << 3) | (dst_xmm & 7),
-                            ]
-                        )
+                if imm == 0:
+                    if is_reg:
+                        if dst_xmm != rm_reg:
+                            th.extend(_emit_sse2(0x6F, dst_xmm, rm_reg))  # movdqa dst, src
                     else:
                         th.extend(
-                            [0x66, 0x0F, 0xEF, 0xC0 | (dst_xmm << 3) | dst_xmm]
+                            _emit_movdqu_load_from_mem(
+                                dst_xmm, info, site_rva, th_rva + len(th), 8
+                            )
                         )
+                elif imm < 16:
+                    t = _pick_xmm(dst_xmm, rm_reg) if is_reg else _pick_xmm(dst_xmm)
+                    th.extend(b"\x48\x8d\x64\x24\xf0")  # lea rsp, [rsp-0x10]
+                    th.extend(_emit_movdqu_store_rsp(t, 0))
+                    if is_reg:
+                        th.extend(_emit_sse2(0x6F, t, rm_reg))  # movdqa t, src
+                    else:
+                        th.extend(
+                            _emit_movdqu_load_from_mem(
+                                t, info, site_rva, th_rva + len(th), 24
+                            )
+                        )
+                    th.extend(_emit_sse2(0x73, 3, t, imm))  # psrldq t, imm
+                    th.extend(_emit_sse2(0x73, 7, dst_xmm, 16 - imm))  # pslldq dst, 16-imm
+                    th.extend(_emit_sse2(0xEB, dst_xmm, t))  # por dst, t
+                    th.extend(_emit_movdqu_load_rsp(t, 0))
+                    th.extend(b"\x48\x8d\x64\x24\x10")  # lea rsp, [rsp+0x10]
+                elif imm == 16:
+                    pass  # dst unchanged
+                elif imm < 32:
+                    th.extend(_emit_sse2(0x73, 3, dst_xmm, imm - 16))  # psrldq dst, imm-16
                 else:
-                    if imm > 16:
-                        if dst_xmm >= 8:
-                            th.extend(
-                                [
-                                    0x66,
-                                    0x45,
-                                    0x0F,
-                                    0xEF,
-                                    0xC0 | ((dst_xmm & 7) << 3) | (dst_xmm & 7),
-                                ]
-                            )
-                        else:
-                            th.extend(
-                                [0x66, 0x0F, 0xEF, 0xC0 | (dst_xmm << 3) | dst_xmm]
-                            )
-                        th.extend(_emit_movdqu_store_rsp(dst_xmm, 32))
-                    th.extend(_emit_movdqu_load_rsp(dst_xmm, imm))
-                th.extend(b"\x48\x83\xc4\x30\xc3")
+                    th.extend(_emit_sse2(0xEF, dst_xmm, dst_xmm))  # pxor dst, dst
+                th.append(0xC3)
                 counts["PALIGNR"] += 1
 
             elif not info["is_3a"] and op == 0x10:  # PBLENDVB dst, src, xmm0
                 site_mask = MISSING_SSE41
-                th.extend(b"\x48\x83\xec\x30")
-                th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
-                if is_reg:
-                    th.extend(_emit_movdqu_store_rsp(rm_reg, 16))
-                else:
-                    th.extend(
-                        _emit_movdqu_load_from_mem(
-                            dst_xmm, info, site_rva, th_rva + len(th), 56
+                src = rm_reg if is_reg else _pick_xmm(0, dst_xmm)
+                if not is_reg or src != dst_xmm:
+                    t = _pick_xmm(0, dst_xmm, src)
+                    frame_sz = 0x10 if is_reg else 0x20
+                    th.extend(bytes([0x48, 0x8D, 0x64, 0x24, (-frame_sz) & 0xFF]))
+                    th.extend(_emit_movdqu_store_rsp(t, 0))
+                    if not is_reg:
+                        th.extend(_emit_movdqu_store_rsp(src, 16))
+                        th.extend(
+                            _emit_movdqu_load_from_mem(
+                                src, info, site_rva, th_rva + len(th), frame_sz + 8
+                            )
                         )
-                    )
-                    th.extend(_emit_movdqu_store_rsp(dst_xmm, 16))
-                th.extend(_emit_movdqu_store_rsp(0, 32))
-                core_t = core_base + SSE_CORE_OFFS["core_pblendvb"]
-                th.extend(b"\xe8" + struct.pack("<i", core_t - (th_rva + len(th) + 5)))
-                th.extend(_emit_movdqu_load_rsp(dst_xmm, 0))
-                th.extend(b"\x48\x83\xc4\x30\xc3")
+                    # t = sign(mask); dst = src ^ (~t & (dst ^ src))
+                    th.extend(_emit_sse2(0xEF, t, t))  # pxor t, t
+                    th.extend(_emit_sse2(0x64, t, 0))  # pcmpgtb t, xmm0
+                    th.extend(_emit_sse2(0xEF, dst_xmm, src))  # pxor dst, src
+                    th.extend(_emit_sse2(0xDF, t, dst_xmm))  # pandn t, dst
+                    th.extend(_emit_sse2(0x6F, dst_xmm, src))  # movdqa dst, src
+                    th.extend(_emit_sse2(0xEF, dst_xmm, t))  # pxor dst, t
+                    if not is_reg:
+                        th.extend(_emit_movdqu_load_rsp(src, 16))
+                    th.extend(_emit_movdqu_load_rsp(t, 0))
+                    th.extend(bytes([0x48, 0x8D, 0x64, 0x24, frame_sz]))
+                th.append(0xC3)
                 counts["PBLENDVB"] += 1
+
+            elif not info["is_3a"] and op == 0x17 and is_reg and rm_reg == dst_xmm:
+                # PTEST x, x: ZF = (x == 0), CF = 1, OF = SF = 0.
+                # `xor eax, 0xFFFF` leaves PF set on even-parity masks (zero and ~50% of
+                # non-zero values) and AF architecturally undefined; real PTEST always
+                # clears PF=AF=0 so compiler/kernel code only ever tests ZF and CF.
+                site_mask = MISSING_SSE41
+                t = _pick_xmm(dst_xmm)
+                th.append(0x50)  # push rax
+                th.extend(
+                    _with_saved_xmm(
+                        t,
+                        _emit_sse2(0xEF, t, t)  # pxor t, t
+                        + _emit_sse2(0x74, t, dst_xmm)  # pcmpeqb t, x
+                        + _emit_sse2(0xD7, 0, t),  # pmovmskb eax, t
+                    )
+                )
+                # xor eax, 0xFFFF; stc; pop rax; ret
+                th.extend(b"\x35\xff\xff\x00\x00\xf9\x58\xc3")
+                counts["PTEST"] += 1
 
             elif not info["is_3a"] and op == 0x17:  # PTEST dst, src
                 site_mask = MISSING_SSE41
@@ -1368,39 +1694,39 @@ def patch_27h2_ssse3_sse41(
                 is_q = bool(rex & 8)
                 src_xmm = dst_xmm
                 dst_gpr = rm_reg
-                off_b = ((info["imm8"] & 1) * 8) if is_q else ((info["imm8"] & 3) * 4)
-                th.extend(b"\x48\x83\xec\x10")
-                th.extend(_emit_movdqu_store_rsp(src_xmm, 0))
-                rex_mv = (0x48 if is_q else 0x40) | (4 if dst_gpr >= 8 else 0)
-                if rex_mv != 0x40:
-                    th.append(rex_mv)
-                th.extend([0x8B, 0x44 | ((dst_gpr & 7) << 3), 0x24, off_b])
-                th.extend(b"\x48\x83\xc4\x10\xc3")
+                lane = (info["imm8"] & 1) if is_q else (info["imm8"] & 3)
+                if lane == 0:
+                    th.extend(_emit_movdq_gpr_xmm(dst_gpr, src_xmm, is_q))
+                else:
+                    t = _pick_xmm(src_xmm)
+                    shuf = 0xEE if is_q else lane
+                    th.extend(
+                        _with_saved_xmm(
+                            t,
+                            _emit_sse2(0x70, t, src_xmm, shuf)  # pshufd t, src, shuf
+                            + _emit_movdq_gpr_xmm(dst_gpr, t, is_q),
+                        )
+                    )
+                th.append(0xC3)
                 counts["PEXTRD"] += 1
 
             elif info["is_3a"] and op == 0x20 and is_reg:  # PINSRB xmm, r32, imm8
                 site_mask = MISSING_SSE41
                 src_gpr = rm_reg
                 off_b = info["imm8"] & 15
-                th.extend(b"\x48\x83\xec\x10")
+                th.extend(b"\x48\x8d\x64\x24\xf0")  # lea rsp, [rsp-0x10]
                 th.extend(_emit_movdqu_store_rsp(dst_xmm, 0))
                 rex_mv = 0x40 | (4 if src_gpr >= 8 else 0)
                 if src_gpr >= 4:
                     th.append(rex_mv)
                 th.extend([0x88, 0x44 | ((src_gpr & 7) << 3), 0x24, off_b])
                 th.extend(_emit_movdqu_load_rsp(dst_xmm, 0))
-                th.extend(b"\x48\x83\xc4\x10\xc3")
+                th.extend(b"\x48\x8d\x64\x24\x10\xc3")  # lea rsp, [rsp+0x10]; ret
                 counts["PINSRB"] += 1
             else:
                 continue
 
-            buf.extend(th)
-            call_patch = (
-                b"\xe8"
-                + struct.pack("<i", th_rva - (site_rva + 5))
-                + b"\x90" * (info["len"] - 5)
-            )
-            site_patches.append((site_mask, site_off, site_rva, call_patch))
+            _commit(info, site_mask, th_rva, th)
 
         g_rva: int | None = None
         if rva0a is not None:
@@ -1420,7 +1746,7 @@ def patch_27h2_ssse3_sse41(
         )
         buf, site_patches, counts, g_rva = _build_sse_cave(cave_rva)
         assert len(buf) == len(probe_buf), (
-            f"27H2 SSE cave size mismatch: {len(buf)} != {len(probe_buf)}"
+            f"SSE cave size mismatch: {len(buf)} != {len(probe_buf)}"
         )
         pe.data[cave_off : cave_off + len(buf)] = buf
 
@@ -1439,7 +1765,7 @@ def patch_27h2_ssse3_sse41(
         summary = ", ".join(f"{k}={v}" for k, v in counts.items() if v)
         if summary:
             notes.append(
-                f"27H2 Ring 0 SSSE3/SSE4.1 ({summary}) in {cave_sec} @ 0x{cave_rva:08X} ({len(buf)}B)"
+                f"Ring 0 SSSE3/SSE4.1 ({summary}) in {cave_sec} @ 0x{cave_rva:08X} ({len(buf)}B)"
             )
 
     return notes
@@ -1477,8 +1803,8 @@ def patch_24h2_26h2_kernel(
     need_lahf = bool(cfg.get("lahf", True))
     need_pw = bool(cfg.get("prefetchw", True))
     need_pop = bool(cfg.get("popcnt", True))
-    need_ssse3 = bool(cfg.get("ssse3", False)) and is_27h2
-    need_sse41 = bool(cfg.get("sse41", False)) and is_27h2
+    need_ssse3 = bool(cfg.get("ssse3", False))
+    need_sse41 = bool(cfg.get("sse41", False))
 
     ki_ud_rva = (
         ud_rva_override
@@ -1486,6 +1812,10 @@ def patch_24h2_26h2_kernel(
         else find_ki_invalid_opcode_fault(pe, pdb_syms)
     )
     ki_ud_off = pe.rva_to_off(ki_ud_rva)
+    if bytes(pe.data[ki_ud_off : ki_ud_off + 5]) != bytes.fromhex("4883ec0855"):
+        raise ValueError(
+            f"#UD handler prologue at RVA 0x{ki_ud_rva:X} does not match expected 4883ec0855"
+        )
     extra_notes: list[str] = []
 
     lock_rva = 0
@@ -1497,8 +1827,8 @@ def patch_24h2_26h2_kernel(
     cx_unmatched: list[tuple[str, str]] = []
 
     # Trigger mask for installing the #UD handler and companion legacy-CPU workarounds.
-    # On AMD K10 running 24H2-26H2, CX16/LAHF/PREFETCHW/POPCNT are all natively present,
-    # so ud_mask evaluates to 0 -> K10 skips #UD hooking and KVA Shadow disablement entirely.
+    # 24H2+ kernels execute SSSE3/SSE4.x without checking CPUID (e.g. PSHUFB in
+    # RtlLz4Decompress -> 0x154 on Phenom II), so AMD K10 needs the hook on every build.
     ud_mask = 0
     if need_cx16:
         ud_mask |= MISSING_CX16
@@ -1597,14 +1927,26 @@ def patch_24h2_26h2_kernel(
                 unique_thunks[key] = 0
         pc_blob = bytearray(POPCNT_CORE_BIN)
         for key in list(unique_thunks.keys()):
-            push_src, pop_dst = key
+            load_src, store_dst = key
+            if not store_dst and not load_src:
+                # `popcnt rax, rax`: call popcnt_core directly (zero thunk)
+                unique_thunks[key] = 0
+                continue
             th_off = len(pc_blob)
             unique_thunks[key] = th_off
-            pc_blob.extend(push_src)
-            call_rel = 0 - (len(pc_blob) + 5)
-            pc_blob.extend(b"\xE8" + struct.pack("<i", call_rel))
-            pc_blob.extend(pop_dst)
-            pc_blob.append(0xC3)
+            if not store_dst:
+                # `popcnt rax, src`: load into rax and tail-jump to popcnt_core
+                pc_blob.extend(load_src)
+                jmp_rel = 0 - (len(pc_blob) + 5)
+                pc_blob.extend(b"\xE9" + struct.pack("<i", jmp_rel))
+            else:
+                # `popcnt dst, src` (dst != rax): save rax, pass in rax, move result out
+                pc_blob.append(0x50)  # push rax
+                pc_blob.extend(load_src)
+                call_rel = 0 - (len(pc_blob) + 5)
+                pc_blob.extend(b"\xE8" + struct.pack("<i", call_rel))
+                pc_blob.extend(store_dst)
+                pc_blob.extend(b"\x58\xC3")  # pop rax; ret
 
         pc_rva, pc_off, pc_sec = pe.find_or_alloc_exec_cave(
             len(pc_blob), ["PAGELK", "KVASCODE", ".text", "fothk"]
@@ -1652,7 +1994,7 @@ def patch_24h2_26h2_kernel(
                 assert p_pte >= 1 and ud[p_pte - 1] == 0xE8
                 ud[p_pte - 1 : p_pte + 4] = b"\x90" * 5
         if need_sse41 or need_ssse3:
-            ext = bytearray(UD_27H2_EXT)
+            ext = bytearray(UD_SSE_EXT_BIN)
             p_ext_fb = ext.find(b"\x88\x77\x66\x55")
             ext_rva, ext_off, ext_sec = pe.find_or_alloc_exec_cave(
                 len(ext),
@@ -1670,7 +2012,7 @@ def patch_24h2_26h2_kernel(
                 + b"\x90" * 5
             )
             extra_notes.append(
-                f"27H2 Ring 0/3 #UD ext (SSSE3/SSE4/SSE3) @ RVA 0x{ext_rva:08X} ({ext_sec}, {len(ext)}B)"
+                f"Ring 0/3 #UD ext (SSSE3/SSE4/SSE3) @ RVA 0x{ext_rva:08X} ({ext_sec}, {len(ext)}B)"
             )
         else:
             struct.pack_into("<i", ud, p_fb, (ki_ud_rva + 5) - (ud_rva + p_fb + 4))
@@ -1924,11 +2266,15 @@ def patch_24h2_26h2_kernel(
                 )
                 p = k + len(cet_op)
 
-    # 8. Win11 27H2+ (29529+) dynamic Ring 0 SSSE3 / SSE4.1 + CPUID 0x0A patches
+    # 8. Dynamic Ring 0 SSSE3 / SSE4.1 patches (24H2+) + CPUID 0x0A guard (27H2+, 29529+)
     if need_ssse3 or need_sse41:
         extra_notes.extend(
-            patch_27h2_ssse3_sse41(
-                pe, need_ssse3, need_sse41, runtime_table=runtime_table
+            patch_ssse3_sse41(
+                pe,
+                need_ssse3,
+                need_sse41,
+                runtime_table=runtime_table,
+                guard_leaf_0a=is_27h2,
             )
         )
 

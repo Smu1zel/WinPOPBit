@@ -11,7 +11,7 @@
  *   - 0x11223344: rel32 target of CX16 atomic shim (`push r9; jmp rel32`)
  *   - 0x22334455: rel32 target of `call MiGetPteAddress` (or 5x NOP if unavailable)
  *   - `48 83 ec 08 55 e9 88 77 66 55`: fallback trampoline (`sub rsp, 8; push rbp; jmp KiInvalidOpcodeFault+5`)
- *     (overwritten by legacy_native.py with `jmp ud_handler_27h2_ext` on 27H2+)
+ *     (overwritten by legacy_native.py with `jmp ud_ext_entry` when SSSE3/SSE4 emulation is enabled)
  */
 .intel_syntax noprefix
 .code64
@@ -478,6 +478,21 @@ ud24_entry:
      * ===================================================================== */
 .L_try_lahf_sahf:
     mov rsi, [rsp + 0x80]
+    /* Accept ignored 66/67 prefixes within the 15-byte x86 instruction bound;
+     * keep saved RIP intact on fallback and advance past all prefixes on success. */
+    mov ecx, 15
+.L_lahf_prefix:
+    dec ecx
+    cmp byte ptr [rsi], 0x66
+    je .L_lahf_override
+    cmp byte ptr [rsi], 0x67
+    jne .L_lahf_opcode
+.L_lahf_override:
+    inc rsi
+    test ecx, ecx
+    jnz .L_lahf_prefix
+    jmp .L_fallback
+.L_lahf_opcode:
     movzx eax, byte ptr [rsi]
     cmp al, 0x9F
     jne .L_try_sahf
@@ -485,7 +500,8 @@ ud24_entry:
     and edx, 0xD5
     or edx, 0x02
     mov byte ptr [rsp + 1], dl    /* AH = low flags */
-    inc qword ptr [rsp + 0x80]
+    inc rsi
+    mov [rsp + 0x80], rsi
     jmp .L_done
 .L_try_sahf:
     cmp al, 0x9E
@@ -494,13 +510,16 @@ ud24_entry:
     and edx, 0xD5
     and dword ptr [rsp + 0x90], ~0xD5
     or dword ptr [rsp + 0x90], edx
-    inc qword ptr [rsp + 0x80]
+    inc rsi
+    mov [rsp + 0x80], rsi
 
     /* =====================================================================
      * Success exit
      * ===================================================================== */
 .L_done:
     cli
+    /* A completed emulated instruction consumes the fault's automatic RF. */
+    and dword ptr [rsp + 0x90], ~0x10000
     test byte ptr [rsp + 0x88], 3
     jz .L_no_swapgs_done
     swapgs
@@ -521,6 +540,14 @@ ud24_entry:
     pop r13
     pop r14
     pop r15
+    /* If saved TF was set, arm live TF for IRET itself so hardware delivers
+     * #DB immediately at the completed instruction's next RIP with DR6.BS. */
+    test dword ptr [rsp + 0x10], 0x100
+    jz .L_iret_done
+    pushfq
+    or qword ptr [rsp], 0x100
+    popfq
+.L_iret_done:
     iretq
 
     /* =====================================================================
