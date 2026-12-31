@@ -88,11 +88,8 @@ do not infer hardware compatibility or feature completeness from that test.
 
 Negative harness attempts and the corrected initial XP remainder assumption
 are retained in the separate laboratory record. The counts above refer to
-accepted final cases, not every historical attempt. A separate experimental
-[unknown-vendor fallback](UNKNOWN_CPU_VENDORS.md) now assigns arbitrary
-12-byte vendor text to the VIA dispatch. Use one variant on a clean original;
-do not combine them. That variant changes the initialization policy for
-unknown hardware and has its own validation and limitations.
+accepted final cases, not every historical attempt. Arbitrary vendor strings
+remain unknown and follow the original rejection paths.
 
 ## Exact reviewed samples
 
